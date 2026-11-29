@@ -334,6 +334,7 @@ export default function App() {
   const [incidentDetail, setIncidentDetail] = useState<IncidentDetailRecord | null>(null)
   const [problems, setProblems] = useState<ProblemRecord[]>([])
   const [selectedProblem] = useState<ProblemRecord | null>(null)
+  const [changesList, setChangesList] = useState<any[]>([])
   const [changesCount, setChangesCount] = useState<number>(0)
   const [incidentComment, setIncidentComment] = useState('')
   const [incidentFormOpen, setIncidentFormOpen] = useState(false)
@@ -651,59 +652,222 @@ export default function App() {
    * - GET /api/problems: Problem tickets.
    * - GET /api/changes/dashboard/summary: Change management metrics.
    */
+  /**
+   * Loads live workspace data directly from ServiceNow Table API (Source of Truth),
+   * falling back to local service routes if the integration gateway is starting.
+   */
   const loadWorkspace = async () => {
     setWorkspaceLoading(true); setWorkspaceError('')
     try {
-      const [requestResponse, approvalResponse, incidentResponse, problemResponse] = await Promise.all([
-        apiFetch('/api/requests?page=0&size=50'),
-        apiFetch('/api/approvals/pending'),
-        apiFetch('/api/incidents'),
-        apiFetch('/api/problems'),
+      // 1. Live ServiceNow Integration fetches
+      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes] = await Promise.all([
+        apiFetch('/api/integration/incidents?limit=50').catch(() => null),
+        apiFetch('/api/integration/requests?limit=50').catch(() => null),
+        apiFetch('/api/integration/changes?limit=50').catch(() => null),
+        apiFetch('/api/integration/problems?limit=50').catch(() => null),
+        apiFetch('/api/integration/dashboard/stats').catch(() => null),
       ])
-      if (!requestResponse.ok || !approvalResponse.ok || !incidentResponse.ok) throw new Error('Some workspace data could not be loaded. Try again.')
-      const requestPage = await requestResponse.json() as { content?: Array<{ id: string; requestNumber: string; serviceName: string; status: string; createdAt: string; description: string; requesterId?: string; requestedForId?: string; approverId?: string }> }
-      const approvalData = await approvalResponse.json() as Array<{ id: string; requestId: string; requestNumber: string; serviceName: string; requesterId: string; createdAt: string; decision: string }>
-      const incidentData = await incidentResponse.json() as IncidentRecord[]
-      if (problemResponse.ok) {
-        const problemData = await problemResponse.json() as ProblemRecord[]
-        setProblems(problemData)
-      }
-      void apiFetch('/api/changes/dashboard/summary').then(async (res) => {
-        if (res.ok) {
-          const stats = await res.json()
-          setChangesCount(stats.totalChanges ?? 0)
+
+      let loadedIncidents = false
+      let loadedRequests = false
+
+      if (snIncidentsRes && snIncidentsRes.ok) {
+        const incList = await snIncidentsRes.json()
+        if (Array.isArray(incList) && incList.length > 0) {
+          setIncidentRows(incList.map((i: any) => ({
+            id: i.sys_id,
+            incidentNumber: i.number,
+            title: i.short_description || i.description || 'Incident',
+            shortDescription: i.short_description || i.description || 'Incident',
+            description: i.description || '',
+            priority: i.priority === '1' ? '1 - Critical' : i.priority === '2' ? '2 - High' : i.priority === '3' ? '3 - Moderate' : '4 - Low',
+            status: i.state === '1' ? 'NEW' : i.state === '2' ? 'IN_PROGRESS' : i.state === '3' ? 'ON_HOLD' : i.state === '6' ? 'RESOLVED' : i.state === '7' ? 'CLOSED' : 'ACTIVE',
+            caller: typeof i.caller_id === 'object' ? i.caller_id?.display_value : (i.caller_id || 'System Administrator'),
+            reporterId: typeof i.caller_id === 'object' ? i.caller_id?.display_value : (i.caller_id || 'System Administrator'),
+            category: i.category || 'Software',
+            createdAt: i.sys_created_on || new Date().toISOString(),
+            updatedAt: i.sys_updated_on || i.sys_created_on || new Date().toISOString(),
+          })))
+          loadedIncidents = true
         }
-      }).catch(() => {})
-      setRequests((requestPage.content ?? []).map((r) => ({ backendId: r.id, id: r.requestNumber, title: r.serviceName, category: 'Service request', status: r.status.replaceAll('_', ' '), date: new Date(r.createdAt).toLocaleDateString(), createdAt: r.createdAt, color: 'amber', description: r.description, requesterId: r.requesterId, requestedForId: r.requestedForId, approverId: r.approverId })))
-      setApprovals(approvalData.filter((a) => a.decision === 'PENDING').map((a) => ({ id: a.id, requestId: a.requestId, requestNumber: a.requestNumber, title: a.serviceName, employee: a.requesterId, initials: a.requesterId.slice(0, 2).toUpperCase(), requested: new Date(a.createdAt).toLocaleDateString() })))
-      setIncidentRows(incidentData)
-    } catch (cause) { setWorkspaceError(cause instanceof Error ? cause.message : 'Workspace data could not be loaded.') }
-    finally { setWorkspaceLoading(false) }
+      }
+
+      if (snRequestsRes && snRequestsRes.ok) {
+        const reqList = await snRequestsRes.json()
+        if (Array.isArray(reqList) && reqList.length > 0) {
+          setRequests(reqList.map((r: any) => ({
+            backendId: r.sys_id,
+            id: r.number,
+            title: r.short_description || 'Service Catalog Request',
+            category: 'Service request',
+            status: r.stage ? r.stage.replaceAll('_', ' ') : (r.state === '3' ? 'Completed' : 'In fulfillment'),
+            date: new Date(r.sys_created_on || Date.now()).toLocaleDateString(),
+            createdAt: r.sys_created_on,
+            color: 'amber',
+            description: r.description || '',
+            requesterId: typeof r.requested_for === 'object' ? r.requested_for?.display_value : (r.requested_for || 'Employee'),
+          })))
+          loadedRequests = true
+        }
+      }
+
+      if (snChangesRes && snChangesRes.ok) {
+        const chgList = await snChangesRes.json()
+        if (Array.isArray(chgList)) {
+          setChangesList(chgList)
+          setChangesCount(chgList.length)
+        }
+      }
+
+      if (snProblemsRes && snProblemsRes.ok) {
+        const prbList = await snProblemsRes.json()
+        if (Array.isArray(prbList)) {
+          setProblems(prbList.map((p: any, idx: number) => ({
+            id: idx + 1,
+            problemNumber: p.number,
+            title: p.short_description || p.description || 'Problem Investigation',
+            description: p.description,
+            category: p.category || 'Core Banking',
+            priority: p.priority === '1' ? '1 - Critical' : p.priority === '2' ? '2 - High' : '3 - Moderate',
+            status: p.state === '1' ? 'New' : p.state === '2' ? 'Assess' : p.state === '101' ? 'Root Cause Analysis' : p.state === '5' ? 'Resolved' : 'Active',
+            workaround: p.workaround,
+            cause_notes: p.cause_notes,
+            rootCause: p.cause_notes,
+            createdAt: p.sys_created_on,
+          })))
+        }
+      }
+
+      if (snStatsRes && snStatsRes.ok) {
+        const stats = await snStatsRes.json()
+        if (stats.totalChanges) setChangesCount(stats.totalChanges)
+      }
+
+      // Fallback for incident/request/approval if integration endpoint is empty
+      if (!loadedIncidents || !loadedRequests) {
+        const [requestResponse, approvalResponse, incidentResponse] = await Promise.all([
+          apiFetch('/api/requests?page=0&size=50').catch(() => null),
+          apiFetch('/api/approvals/pending').catch(() => null),
+          apiFetch('/api/incidents').catch(() => null),
+        ])
+        if (incidentResponse && incidentResponse.ok && !loadedIncidents) {
+          const incidentData = await incidentResponse.json() as IncidentRecord[]
+          setIncidentRows(incidentData)
+        }
+        if (requestResponse && requestResponse.ok && !loadedRequests) {
+          const requestPage = await requestResponse.json() as any
+          setRequests((requestPage.content ?? []).map((r: any) => ({
+            backendId: r.id, id: r.requestNumber, title: r.serviceName, category: 'Service request',
+            status: r.status.replaceAll('_', ' '), date: new Date(r.createdAt).toLocaleDateString(),
+            createdAt: r.createdAt, color: 'amber', description: r.description,
+          })))
+        }
+        if (approvalResponse && approvalResponse.ok) {
+          const approvalData = await approvalResponse.json() as any[]
+          setApprovals(approvalData.filter((a) => a.decision === 'PENDING').map((a) => ({
+            id: a.id, requestId: a.requestId, requestNumber: a.requestNumber, title: a.serviceName,
+            employee: a.requesterId, initials: (a.requesterId || 'NA').slice(0, 2).toUpperCase(),
+            requested: new Date(a.createdAt).toLocaleDateString(),
+          })))
+        }
+      }
+    } catch (cause) {
+      setWorkspaceError(cause instanceof Error ? cause.message : 'Workspace data could not be loaded.')
+    } finally {
+      setWorkspaceLoading(false)
+    }
   }
+
+  const handleNewChange = async (payload: any): Promise<boolean> => {
+    try {
+      const res = await apiFetch('/api/integration/changes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err.message || 'Failed to submit Change Request to ServiceNow')
+      }
+      const data = await res.json()
+      setToast(`Change Request ${data.number || 'RFC'} successfully created in ServiceNow!`)
+      await loadWorkspace()
+      return true
+    } catch (err: any) {
+      setToast(err.message || 'Failed to submit Change Request.')
+      throw err
+    }
+  }
+
+  const handleNewProblem = async (payload: any): Promise<boolean> => {
+    try {
+      const res = await apiFetch('/api/integration/problems', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err.message || 'Failed to submit Problem record to ServiceNow')
+      }
+      const data = await res.json()
+      setToast(`Problem record ${data.number || 'PRB'} logged in ServiceNow!`)
+      await loadWorkspace()
+      return true
+    } catch (err: any) {
+      setToast(err.message || 'Failed to log Problem record.')
+      throw err
+    }
+  }
+
+  const handleNewIncident = async (payload: any): Promise<boolean> => {
+    try {
+      const res = await apiFetch('/api/integration/incidents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err.message || 'Failed to submit Incident to ServiceNow')
+      }
+      const data = await res.json()
+      setToast(`Incident ${data.number || 'INC'} successfully created in ServiceNow!`)
+      await loadWorkspace()
+      return true
+    } catch (err: any) {
+      setToast(err.message || 'Failed to submit Incident.')
+      throw err
+    }
+  }
+
+  const handleNewRequest = async (payload: any): Promise<boolean> => {
+    try {
+      const res = await apiFetch('/api/integration/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err.message || 'Failed to submit Service Request to ServiceNow')
+      }
+      const data = await res.json()
+      setToast(`Service Request ${data.ritm_number || data.request_number || 'REQ'} submitted to ServiceNow!`)
+      await loadWorkspace()
+      return true
+    } catch (err: any) {
+      setToast(err.message || 'Failed to submit Service Request.')
+      throw err
+    }
+  }
+
   useEffect(() => {
     if (!user) return
     void loadWorkspace()
     const timer = window.setInterval(() => {
-      Promise.all([
-        apiFetch('/api/requests?page=0&size=50'),
-        apiFetch('/api/approvals/pending'),
-        apiFetch('/api/incidents'),
-        apiFetch('/api/problems'),
-      ]).then(async ([requestResponse, approvalResponse, incidentResponse, problemResponse]) => {
-        if (requestResponse.ok && approvalResponse.ok && incidentResponse.ok) {
-          const requestPage = await requestResponse.json() as { content?: Array<{ id: string; requestNumber: string; serviceName: string; status: string; createdAt: string; description: string; requesterId?: string; requestedForId?: string; approverId?: string }> }
-          const approvalData = await approvalResponse.json() as Array<{ id: string; requestId: string; requestNumber: string; serviceName: string; requesterId: string; createdAt: string; decision: string }>
-          const incidentData = await incidentResponse.json() as IncidentRecord[]
-          if (problemResponse.ok) {
-            const problemData = await problemResponse.json() as ProblemRecord[]
-            setProblems(problemData)
-          }
-          setRequests((requestPage.content ?? []).map((r) => ({ backendId: r.id, id: r.requestNumber, title: r.serviceName, category: 'Service request', status: r.status.replaceAll('_', ' '), date: new Date(r.createdAt).toLocaleDateString(), createdAt: r.createdAt, color: 'amber', description: r.description, requesterId: r.requesterId, requestedForId: r.requestedForId, approverId: r.approverId })))
-          setApprovals(approvalData.filter((a) => a.decision === 'PENDING').map((a) => ({ id: a.id, requestId: a.requestId, requestNumber: a.requestNumber, title: a.serviceName, employee: a.requesterId, initials: a.requesterId.slice(0, 2).toUpperCase(), requested: new Date(a.createdAt).toLocaleDateString() })))
-          setIncidentRows(incidentData)
-        }
-      }).catch(() => undefined)
-    }, 5000)
+      void loadWorkspace()
+    }, 20000)
     return () => window.clearInterval(timer)
   }, [user?.id, apiFetch])
   useEffect(() => {
@@ -844,11 +1008,25 @@ export default function App() {
     const details = [...detailItems.map((item) => `${item.label}: ${item.value}`), `Requested approver: ${approverName}`].join('\n')
     try {
       setBusy(true)
-      const response = await apiFetch('/api/requests', {
+      let response = await apiFetch('/api/integration/requests', {
         method: 'POST',
-        headers: { 'Idempotency-Key': crypto.randomUUID() },
-        body: JSON.stringify({ serviceName: service, description: details, requestedForId: user?.id ?? '', approverId: requestFields.approverId, fields: requestFields }),
-      })
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          short_description: service,
+          description: details,
+          requested_for: user?.email || user?.id || 'admin',
+          special_instructions: `Approver: ${approverName}`,
+          variables: requestFields,
+        }),
+      }).catch(() => null)
+
+      if (!response || !response.ok) {
+        response = await apiFetch('/api/requests', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': crypto.randomUUID() },
+          body: JSON.stringify({ serviceName: service, description: details, requestedForId: user?.id ?? '', approverId: requestFields.approverId, fields: requestFields }),
+        })
+      }
       if (!response.ok) {
         const body = await response.json().catch(() => ({})) as { detail?: string; message?: string }
         throw new Error(body.detail || body.message || `Request failed (${response.status})`)
@@ -980,13 +1158,30 @@ export default function App() {
         description: fullDescription,
         caller: incidentForm.caller || user?.fullName || user?.email || 'Employee',
       }
-      const response = await apiFetch('/api/incidents', { method: 'POST', body: JSON.stringify(payload) })
+      let response = await apiFetch('/api/integration/incidents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          short_description: incidentForm.shortDescription || 'Incident',
+          description: fullDescription,
+          caller_id: incidentForm.caller || user?.fullName || user?.email || 'Employee',
+          category: incidentForm.category || 'Software',
+          impact: incidentForm.impact || '3 - Low',
+          urgency: incidentForm.urgency || '3 - Low',
+          priority: incidentForm.priority?.includes('1') ? '1' : incidentForm.priority?.includes('2') ? '2' : '3',
+          assignment_group: (incidentForm as any).assignmentGroup || '12a586cd0bb23200ecfd818393673a30',
+        }),
+      }).catch(() => null)
+
+      if (!response || !response.ok) {
+        response = await apiFetch('/api/incidents', { method: 'POST', body: JSON.stringify(payload) })
+      }
       if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || `Incident could not be created (${response.status})`)
-      const createdRecord = await response.json() as { id: string }
+      const createdRecord = await response.json() as { id?: string; sys_id?: string; number?: string }
       await loadWorkspace()
-      setToast(`Incident ${incidentForm.incidentNumber} submitted successfully.`)
-      if (stayOnForm) {
-        await openIncident(createdRecord.id)
+      setToast(`Incident ${createdRecord.number || incidentForm.incidentNumber} submitted successfully to ServiceNow.`)
+      if (stayOnForm && (createdRecord.id || createdRecord.sys_id)) {
+        await openIncident(createdRecord.id || createdRecord.sys_id!)
       } else {
         setIncidentForm(initialIncidentForm)
         setIncidentAttachments([])
@@ -1252,6 +1447,8 @@ export default function App() {
       }}
       incidentsList={incidentRows}
       requestsList={requests}
+      changesList={changesList}
+      problemsList={problems}
       openIncidentsCount={incidentRows.filter((i) => !['RESOLVED','CLOSED'].includes(i.status)).length}
       p1IncidentsCount={incidentRows.filter((i) => i.priority?.includes('1') || i.priority?.toLowerCase().includes('critical')).length}
       requestsCount={requests.length}
@@ -1261,9 +1458,12 @@ export default function App() {
       catalogItems={liveCatalog.map((item) => ({ name: item.name || '', description: item.short_description || '', category: typeof item.category === 'object' ? item.category?.display_value : item.category }))}
       onOpenIncident={openIncident}
       onOpenRequest={openRequest}
-      onNewIncident={() => void openNewIncidentForm()}
+      onNewIncident={handleNewIncident}
       onNewRequest={() => setActive('Service catalog')}
-      onSelectService={(service: string) => { setSelectedService(service); navigate(`/requests/new?service=${encodeURIComponent(service)}`) }}
+      onNewChange={handleNewChange}
+      onNewProblem={handleNewProblem}
+      onSubmitRequest={handleNewRequest}
+      onSelectService={(service: string) => { setSelectedService(service); setActive('Service catalog'); }}
       unreadCount={unreadCount}
       onNotificationClick={(event: React.MouseEvent<HTMLElement>) => setNotificationsAnchor(event.currentTarget)}
       onProfileClick={(event: React.MouseEvent<HTMLElement>) => setProfileAnchor(event.currentTarget)}

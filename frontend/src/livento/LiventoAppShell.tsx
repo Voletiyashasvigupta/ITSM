@@ -5,12 +5,10 @@ import { LiventoIncidentsView } from './LiventoIncidentsView'
 import { LiventoCatalogView } from './LiventoCatalogView'
 import { LiventoRequestsView } from './LiventoRequestsView'
 import { LiventoServiceNowView } from './LiventoServiceNowView'
+import { LiventoChangesView } from './LiventoChangesView'
+import { LiventoProblemsView } from './LiventoProblemsView'
 import { LiventoKpiGrid, type LiventoKpiItem } from './LiventoKpiGrid'
-import PublishedWithChangesRounded from '@mui/icons-material/PublishedWithChangesRounded'
-import CalendarTodayOutlined from '@mui/icons-material/CalendarTodayOutlined'
 import TaskAltRounded from '@mui/icons-material/TaskAltRounded'
-import ReportProblemRounded from '@mui/icons-material/ReportProblemRounded'
-import SearchRounded from '@mui/icons-material/SearchRounded'
 import HourglassEmptyRounded from '@mui/icons-material/HourglassEmptyRounded'
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
 import type { PortalUser } from '../auth/AuthContext'
@@ -21,6 +19,8 @@ export interface LiventoAppShellProps {
   setActive: (page: string) => void
   incidentsList: any[]
   requestsList: any[]
+  changesList?: any[]
+  problemsList?: any[]
   openIncidentsCount: number
   p1IncidentsCount: number
   requestsCount: number
@@ -30,8 +30,11 @@ export interface LiventoAppShellProps {
   catalogItems?: any[]
   onOpenIncident: (id: string) => void
   onOpenRequest: (req: any) => void
-  onNewIncident: () => void
+  onNewIncident?: (payload?: any) => Promise<boolean> | void
   onNewRequest: () => void
+  onNewChange?: (payload: any) => Promise<boolean>
+  onNewProblem?: (payload: any) => Promise<boolean>
+  onSubmitRequest?: (payload: any) => Promise<boolean> | void
   onSelectService: (serviceName: string) => void
   unreadCount: number
   onNotificationClick: (event: React.MouseEvent<HTMLElement>) => void
@@ -49,6 +52,8 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
   setActive,
   incidentsList,
   requestsList,
+  changesList = [],
+  problemsList = [],
   openIncidentsCount,
   p1IncidentsCount,
   requestsCount,
@@ -60,6 +65,9 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
   onOpenRequest,
   onNewIncident,
   onNewRequest,
+  onNewChange,
+  onNewProblem,
+  onSubmitRequest,
   onSelectService,
   unreadCount,
   onNotificationClick,
@@ -108,86 +116,6 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
     }
   }
 
-  // Changes KPI Items
-  const changesKpis: LiventoKpiItem[] = [
-    {
-      icon: <PublishedWithChangesRounded sx={{ fontSize: 18 }} />,
-      iconColor: 'blue',
-      label: 'Total Change Requests',
-      value: changesCount > 0 ? changesCount : '12',
-      trend: '+3 RFCs ↗',
-      trendDirection: 'up',
-      onClick: () => setToast('Displaying all enterprise change requests (RFCs).'),
-    },
-    {
-      icon: <HourglassEmptyRounded sx={{ fontSize: 18 }} />,
-      iconColor: 'amber',
-      label: 'Pending CAB Approval',
-      value: '2',
-      trend: 'Meeting 2 PM',
-      trendDirection: 'neutral',
-      onClick: () => setToast('Displaying RFCs awaiting Change Advisory Board review.'),
-    },
-    {
-      icon: <CalendarTodayOutlined sx={{ fontSize: 18 }} />,
-      iconColor: 'purple',
-      label: 'Scheduled Windows',
-      value: '4 Active',
-      trend: 'Change Freeze: Off',
-      trendDirection: 'up',
-      onClick: () => setToast('Displaying approved maintenance deployment windows.'),
-    },
-    {
-      icon: <CheckCircleRounded sx={{ fontSize: 18 }} />,
-      iconColor: 'emerald',
-      label: 'Change Success Rate',
-      value: '98.9%',
-      trend: '0 Rollbacks ✓',
-      trendDirection: 'up',
-      onClick: () => setToast('Change deployment SLA metric: 98.9% success without rollback.'),
-    },
-  ]
-
-  // Problems KPI Items
-  const problemsKpis: LiventoKpiItem[] = [
-    {
-      icon: <ReportProblemRounded sx={{ fontSize: 18 }} />,
-      iconColor: 'rose',
-      label: 'Active Problems',
-      value: problemsCount > 0 ? problemsCount : '6',
-      trend: '-2 Resolved ↘',
-      trendDirection: 'down',
-      onClick: () => setToast('Displaying active ITIL problem investigation tickets.'),
-    },
-    {
-      icon: <SearchRounded sx={{ fontSize: 18 }} />,
-      iconColor: 'amber',
-      label: 'Known Errors (KEDB)',
-      value: '4',
-      trend: 'Workarounds Active',
-      trendDirection: 'neutral',
-      onClick: () => setToast('Known Error Database: 4 active workarounds published to staff.'),
-    },
-    {
-      icon: <HourglassEmptyRounded sx={{ fontSize: 18 }} />,
-      iconColor: 'blue',
-      label: 'RCA Underway',
-      value: '2',
-      trend: 'Sev-1 Postmortem',
-      trendDirection: 'neutral',
-      onClick: () => setToast('Root Cause Analysis: 2 Sev-1 incident postmortems in progress.'),
-    },
-    {
-      icon: <TaskAltRounded sx={{ fontSize: 18 }} />,
-      iconColor: 'emerald',
-      label: 'Resolved & Closed',
-      value: '18',
-      trend: '+100% Verified ↗',
-      trendDirection: 'up',
-      onClick: () => setToast('Displaying resolved problem investigations.'),
-    },
-  ]
-
   // Approvals KPI Items
   const approvalsKpis: LiventoKpiItem[] = [
     {
@@ -232,19 +160,21 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
     // Sub-views with Livento KPI cards above them
     if (active === 'Changes') {
       return (
-        <div>
-          <LiventoKpiGrid items={changesKpis} />
-          <div className="livento-card">{children}</div>
-        </div>
+        <LiventoChangesView
+          changes={changesList}
+          onNewChange={onNewChange || (async () => false)}
+          onRefresh={onRefresh}
+        />
       )
     }
 
     if (active === 'Problems') {
       return (
-        <div>
-          <LiventoKpiGrid items={problemsKpis} />
-          <div className="livento-card">{children}</div>
-        </div>
+        <LiventoProblemsView
+          problems={problemsList}
+          onNewProblem={onNewProblem || (async () => false)}
+          onRefresh={onRefresh}
+        />
       )
     }
 
@@ -293,6 +223,7 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
             incidents={incidentsList}
             onOpenIncident={onOpenIncident}
             onNewIncident={onNewIncident}
+            onRefresh={onRefresh}
           />
         )
 
@@ -301,6 +232,7 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
           <LiventoCatalogView
             catalogItems={catalogItems}
             onSelectService={onSelectService}
+            onSubmitRequest={onSubmitRequest}
           />
         )
 
@@ -336,7 +268,7 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
         unreadCount={unreadCount}
         onNotificationClick={onNotificationClick}
         onProfileClick={onProfileClick}
-        onNewAction={onNewIncident}
+        onNewAction={() => onNewIncident?.()}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onSearchSubmit={handleSearchSubmit}

@@ -1,7 +1,9 @@
 package com.northstar.integration.controller;
 
+import com.northstar.integration.client.ServiceNowApiClient;
 import com.northstar.integration.config.ServiceNowProperties;
 import java.time.Instant;
+import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -19,33 +21,30 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/integration")
 public class IntegrationStatusController {
     private final ServiceNowProperties properties;
+    private final ServiceNowApiClient client;
 
     /**
      * Constructs the IntegrationStatusController.
-     *
-     * <p><b>Purpose:</b> Injects the ServiceNowProperties configuration bean.
-     *
-     * <p><b>Downstream / Workflow:</b> Spring initializes this controller during application bootstrap.
-     *
-     * @param properties Configuration properties to inspect.
      */
-    public IntegrationStatusController(ServiceNowProperties properties) {
+    public IntegrationStatusController(ServiceNowProperties properties, ServiceNowApiClient client) {
         this.properties = properties;
+        this.client = client;
     }
 
     /**
      * Retrieves the current configuration status of the ServiceNow provider.
-     *
-     * <p><b>Purpose:</b> Checks if required credentials (URL, client ID/secret, token URI) are set.
-     *
-     * <p><b>Downstream / Workflow:</b> Returns an {@link IntegrationStatus} record containing provider name,
-     * boolean configured flag, and check timestamp.
-     *
-     * @return Status report indicating whether ServiceNow integration is configured.
      */
     @GetMapping("/status")
     public IntegrationStatus status() {
         return new IntegrationStatus("servicenow", properties.credentialsConfigured(), Instant.now());
+    }
+
+    /**
+     * Aggregates live KPI statistics directly from ServiceNow Table API for Incidents, Requests, Changes, and Problems.
+     */
+    @GetMapping("/dashboard/stats")
+    public Map<String, Object> dashboardStats() {
+        return client.getLiveDashboardStats();
     }
 
     /**

@@ -202,6 +202,62 @@ public class ServiceNowApiClient {
     }
 
     /**
+     * Queries a list of records from any ServiceNow table with query filters and limit.
+     */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> queryRecords(String table, String query, int limit) {
+        requireConfiguration();
+        return circuitBreakers.create("serviceNow").run(
+                () -> {
+                    String authHeader = buildAuthorizationHeader();
+                    String uri = properties.baseUrl() + "/api/now/table/" + table + "?sysparm_limit=" + limit;
+                    if (query != null && !query.isBlank()) {
+                        uri += "&sysparm_query=" + query;
+                    }
+                    Map<String, Object> body = restClient.get()
+                            .uri(uri)
+                            .headers(headers -> headers.set("Authorization", authHeader))
+                            .retrieve()
+                            .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+                    if (body != null && body.get("result") instanceof List<?> list) {
+                        return (List<Map<String, Object>>) list;
+                    }
+                    return Collections.emptyList();
+                },
+                failure -> {
+                    log.error("ServiceNow {} query failed: {}", table, failure.getMessage());
+                    return Collections.emptyList();
+                });
+    }
+
+    /**
+     * Aggregates live operational ticket counts across all 4 ServiceNow tables directly via Table API.
+     */
+    public Map<String, Object> getLiveDashboardStats() {
+        Map<String, Object> stats = new HashMap<>();
+        try {
+            List<Map<String, Object>> incs = queryRecords("incident", "active=true^ORDERBYDESCsys_created_on", 100);
+            List<Map<String, Object>> reqs = queryRecords("sc_req_item", "active=true^ORDERBYDESCsys_created_on", 100);
+            List<Map<String, Object>> chgs = queryRecords("change_request", "active=true^ORDERBYDESCsys_created_on", 100);
+            List<Map<String, Object>> prbs = queryRecords("problem", "active=true^ORDERBYDESCsys_created_on", 100);
+
+            long p1Count = incs.stream().filter(i -> "1".equals(String.valueOf(i.get("priority")))).count();
+            long pendingApprovals = chgs.stream().filter(c -> "requested".equalsIgnoreCase(String.valueOf(c.get("approval")))).count();
+
+            stats.put("openIncidents", incs.size());
+            stats.put("p1Incidents", p1Count);
+            stats.put("activeRequests", reqs.size());
+            stats.put("totalChanges", chgs.size());
+            stats.put("pendingApprovals", pendingApprovals);
+            stats.put("activeProblems", prbs.size());
+            stats.put("source", "ServiceNow Live Table API");
+        } catch (Exception e) {
+            log.error("Failed to aggregate live ServiceNow stats: {}", e.getMessage());
+        }
+        return stats;
+    }
+
+    /**
      * Submits a new incident to the ServiceNow Table API with idempotency and default assignment group.
      */
     public Map<String, Object> createIncident(Map<String, Object> payload) {

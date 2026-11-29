@@ -9,6 +9,8 @@ import SyncRounded from '@mui/icons-material/SyncRounded'
 import AccessTimeRounded from '@mui/icons-material/AccessTimeRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
+import CloseRounded from '@mui/icons-material/CloseRounded'
+import { Dialog, DialogContent, DialogTitle, CircularProgress } from '@mui/material'
 
 export interface IncidentItem {
   id: string
@@ -27,16 +29,34 @@ export interface IncidentItem {
 export interface LiventoIncidentsViewProps {
   incidents: IncidentItem[]
   onOpenIncident: (id: string) => void
-  onNewIncident: () => void
+  onNewIncident?: (payload?: any) => Promise<boolean> | void
+  onRefresh?: () => void
 }
 
 export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
   incidents,
   onOpenIncident,
   onNewIncident,
+  onRefresh,
 }) => {
   const [filter, setFilter] = useState<string>('All')
   const [search, setSearch] = useState('')
+  const [openModal, setOpenModal] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  // Form state
+  const [form, setForm] = useState({
+    short_description: '',
+    description: '',
+    category: 'Core Banking',
+    urgency: '2 - Medium',
+    impact: '2 - Medium',
+    priority: '3 - Moderate',
+    assignment_group: 'b03a23ce2fbc17107528118a6fa4e371', // Service Desk Tier 1
+    caller_id: 'System Administrator',
+    comments: '',
+  })
 
   const openCount = incidents.filter((i) => !['RESOLVED', 'CLOSED'].includes(i.status?.toUpperCase() || '')).length
   const p1Count = incidents.filter(
@@ -94,6 +114,48 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
     if (filter === 'Synced') return inc.status?.toUpperCase().includes('SYNC')
     return true
   })
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!form.short_description.trim()) {
+      setErrorMsg('Short description is required')
+      return
+    }
+    setSubmitting(true)
+    setErrorMsg('')
+    try {
+      if (onNewIncident) {
+        await onNewIncident({
+          short_description: form.short_description,
+          description: form.description || form.short_description,
+          category: form.category,
+          urgency: form.urgency.slice(0, 1),
+          impact: form.impact.slice(0, 1),
+          priority: form.priority.slice(0, 1),
+          assignment_group: form.assignment_group,
+          caller_id: form.caller_id,
+          comments: form.comments,
+        })
+      }
+      setOpenModal(false)
+      setForm({
+        short_description: '',
+        description: '',
+        category: 'Core Banking',
+        urgency: '2 - Medium',
+        impact: '2 - Medium',
+        priority: '3 - Moderate',
+        assignment_group: 'b03a23ce2fbc17107528118a6fa4e371',
+        caller_id: 'System Administrator',
+        comments: '',
+      })
+      if (onRefresh) onRefresh()
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to submit incident to ServiceNow')
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   return (
     <div>
@@ -187,7 +249,7 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
             {/* New Incident Button */}
             <button
               type="button"
-              onClick={onNewIncident}
+              onClick={() => setOpenModal(true)}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -353,6 +415,232 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
           </table>
         </div>
       </div>
+
+      {/* New Incident Modal */}
+      <Dialog
+        open={openModal}
+        onClose={() => !submitting && setOpenModal(false)}
+        maxWidth="md"
+        fullWidth
+        slotProps={{
+          paper: {
+            sx: {
+              borderRadius: '24px',
+              padding: '1.5rem',
+              background: '#ffffff',
+              boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.25)',
+            },
+          },
+        }}
+      >
+        <DialogTitle sx={{ p: 0, mb: 2 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <div
+                style={{
+                  width: 40,
+                  height: 40,
+                  borderRadius: 12,
+                  background: '#fee2e2',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#dc2626',
+                }}
+              >
+                <ReportProblemRounded sx={{ fontSize: 24 }} />
+              </div>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0f172a', fontFamily: 'Manrope, sans-serif' }}>
+                  Create Incident in ServiceNow
+                </h2>
+                <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.8rem', color: '#64748b' }}>
+                  Submits live to ServiceNow Table API (<code>incident</code>) triggering automated triage & group routing.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOpenModal(false)}
+              style={{
+                border: 'none',
+                background: '#f1f5f9',
+                borderRadius: '50%',
+                width: 32,
+                height: 32,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                color: '#64748b',
+              }}
+            >
+              <CloseRounded sx={{ fontSize: 18 }} />
+            </button>
+          </div>
+        </DialogTitle>
+
+        <DialogContent sx={{ p: 0 }}>
+          {errorMsg && (
+            <div
+              style={{
+                padding: '0.75rem 1rem',
+                borderRadius: '12px',
+                background: '#fef2f2',
+                color: '#991b1b',
+                fontSize: '0.85rem',
+                marginBottom: '1rem',
+                border: '1px solid #fecaca',
+              }}
+            >
+              {errorMsg}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                Short Description / Issue Summary *
+              </label>
+              <input
+                required
+                type="text"
+                value={form.short_description}
+                onChange={(e) => setForm({ ...form, short_description: e.target.value })}
+                placeholder="e.g., Core Banking Oracle DB Connection Timeout in Singapore DC"
+                style={{ width: '100%', padding: '0.65rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.9rem', outline: 'none' }}
+              />
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.75rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                  Category
+                </label>
+                <select
+                  value={form.category}
+                  onChange={(e) => setForm({ ...form, category: e.target.value })}
+                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                >
+                  <option value="Core Banking">Core Banking</option>
+                  <option value="Database">Database</option>
+                  <option value="Network">Network</option>
+                  <option value="Hardware">Hardware</option>
+                  <option value="Software">Software</option>
+                  <option value="Inquiry / Help">Inquiry / Help</option>
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                  Impact
+                </label>
+                <select
+                  value={form.impact}
+                  onChange={(e) => setForm({ ...form, impact: e.target.value })}
+                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                >
+                  <option value="1 - High">1 - High</option>
+                  <option value="2 - Medium">2 - Medium</option>
+                  <option value="3 - Low">3 - Low</option>
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                  Urgency
+                </label>
+                <select
+                  value={form.urgency}
+                  onChange={(e) => setForm({ ...form, urgency: e.target.value })}
+                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                >
+                  <option value="1 - High">1 - High</option>
+                  <option value="2 - Medium">2 - Medium</option>
+                  <option value="3 - Low">3 - Low</option>
+                </select>
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                  Assignment Group
+                </label>
+                <select
+                  value={form.assignment_group}
+                  onChange={(e) => setForm({ ...form, assignment_group: e.target.value })}
+                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                >
+                  <option value="b03a23ce2fbc17107528118a6fa4e371">Service Desk Tier 1</option>
+                  <option value="a23a63ce2fbc17107528118a6fa4e34a">Core Banking DBA</option>
+                  <option value="653a23ce2fbc17107528118a6fa4e3b0">Network Operations Lead</option>
+                  <option value="4a3a63ce2fbc17107528118a6fa4e326">Hardware Support Specialist</option>
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                  Caller / Contact
+                </label>
+                <input
+                  type="text"
+                  value={form.caller_id}
+                  onChange={(e) => setForm({ ...form, caller_id: e.target.value })}
+                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                Detailed Description & Symptoms
+              </label>
+              <textarea
+                rows={3}
+                value={form.description}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+                placeholder="Provide symptoms, error stack traces, affected banking customers or branch endpoints..."
+                style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', outline: 'none' }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                Internal Work Notes / Triage Context
+              </label>
+              <textarea
+                rows={2}
+                value={form.comments}
+                onChange={(e) => setForm({ ...form, comments: e.target.value })}
+                placeholder="Initial diagnosis or triage instructions for Level 2 support team..."
+                style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', outline: 'none' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setOpenModal(false)}
+                className="livento-pill-btn"
+                style={{ padding: '0.55rem 1.25rem' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="livento-pill-btn active"
+                style={{ padding: '0.55rem 1.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
+              >
+                {submitting && <CircularProgress size={16} color="inherit" />}
+                {submitting ? 'Submitting to ServiceNow...' : 'Submit to ServiceNow'}
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
