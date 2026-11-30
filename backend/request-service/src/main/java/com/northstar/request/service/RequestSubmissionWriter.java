@@ -110,7 +110,18 @@ public class RequestSubmissionWriter {
                 }
             });
             snPayload.put("special_instructions", special.toString().trim());
-            snPayload.put("requested_for", input.requestedForId().trim());
+            String userForServiceNow = storedFields.get("username");
+            if (userForServiceNow == null || userForServiceNow.isBlank()) {
+                userForServiceNow = storedFields.get("userEmail");
+            }
+            if (userForServiceNow == null || userForServiceNow.isBlank()) {
+                userForServiceNow = storedFields.get("email");
+            }
+            if (userForServiceNow == null || userForServiceNow.isBlank()) {
+                userForServiceNow = input.requestedForId().trim();
+            }
+            snPayload.put("requested_for", userForServiceNow);
+            snPayload.put("opened_by", userForServiceNow);
 
             String catItemId = storedFields.get("cat_item");
             if (catItemId == null || catItemId.isBlank()) catItemId = storedFields.get("catalogItemId");

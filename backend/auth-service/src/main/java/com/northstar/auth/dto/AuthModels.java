@@ -84,7 +84,25 @@ public final class AuthModels {
             UUID managerId,
             String managerName,
             OrganizationalGroup orgGroup,
-            List<String> roles) {}
+            List<String> roles,
+            String servicenowSysId,
+            List<String> groups) {
+
+        public AuthenticatedUser(
+                UUID id,
+                String employeeId,
+                String username,
+                String fullName,
+                String email,
+                PortalRole role,
+                EmployeeDepartment department,
+                UUID managerId,
+                String managerName,
+                OrganizationalGroup orgGroup,
+                List<String> roles) {
+            this(id, employeeId, username, fullName, email, role, department, managerId, managerName, orgGroup, roles, null, List.of());
+        }
+    }
 
     /** Lightweight user descriptor used for populating approver selection dropdowns. */
     public record ApproverOption(UUID id, String fullName) {}

@@ -5,7 +5,16 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
  * - `EMPLOYEE`: Standard portal user access (self-service catalog, own tickets).
  * - `MANAGER_ADMIN`: Combined manager and administrator access (approvals, user administration, global queues).
  */
-export type PortalRole = 'EMPLOYEE' | 'MANAGER' | 'MANAGER_ADMIN'
+export type PortalRole =
+  | 'EMPLOYEE'
+  | 'MANAGER'
+  | 'ITSM_ANALYST'
+  | 'ITSM_MANAGER'
+  | 'ASSET_MANAGER'
+  | 'ASSET_TECHNICIAN'
+  | 'CHANGE_MANAGER'
+  | 'ADMIN'
+  | 'MANAGER_ADMIN'
 
 export type OrganizationalGroup = 'GENERAL' | 'CORPORATE' | 'COMPANY_INFRASTRUCTURE'
 
@@ -46,6 +55,8 @@ export type PortalUser = {
   managerId?: string | null
   managerName?: string | null
   roles: PortalRole[]
+  groups?: string[]
+  servicenowSysId?: string
   active?: boolean
 }
 

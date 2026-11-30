@@ -107,10 +107,21 @@ public class AuthService {
         if (user == null || !passwords.matches(input.password(), user.getPasswordHash())) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Username or password is incorrect");
         }
-        if (!user.isActive() || user.getRole() == null) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is waiting for an administrator to assign access");
+        if (!user.isActive()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is disabled");
         }
-        return issueToken(user, null);
+
+        // Live identity, groups, and roles retrieval from ServiceNow
+        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(user.getUsername());
+        String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
+        List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
+                ? list.stream().map(Object::toString).toList()
+                : null;
+        List<String> snGroups = snIdentity.get("groups") instanceof List<?> gList
+                ? gList.stream().map(Object::toString).toList()
+                : List.of();
+
+        return issueToken(user, null, snSysId, snRoles, snGroups);
     }
 
     /**
@@ -122,25 +133,37 @@ public class AuthService {
         if (!administrator.isActive() || (administrator.getRole() != PortalRole.MANAGER_ADMIN && administrator.getRole() != PortalRole.MANAGER)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Manager or administrator access is required");
         }
-        if (!target.isActive() || target.getRole() == null) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only active users with an assigned role can be impersonated");
+        if (!target.isActive()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only active users can be impersonated");
         }
         if (target.getId().equals(administrator.getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You are already signed in as this user");
         }
-        return issueToken(target, administrator.getId());
+
+        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(target.getUsername());
+        String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
+        List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
+                ? list.stream().map(Object::toString).toList()
+                : null;
+        List<String> snGroups = snIdentity.get("groups") instanceof List<?> gList
+                ? gList.stream().map(Object::toString).toList()
+                : List.of();
+
+        return issueToken(target, administrator.getId(), snSysId, snRoles, snGroups);
     }
 
     /**
      * Signs and issues a HMAC-SHA256 JWT for the specified user, encoding roles, department,
      * organizational group, and personal manager hierarchy into claims.
      */
-    private TokenResponse issueToken(PortalUser user, UUID impersonatedBy) {
+    private TokenResponse issueToken(PortalUser user, UUID impersonatedBy, String snSysId, List<String> snRoles, List<String> snGroups) {
         Instant now = Instant.now();
         Instant expires = now.plus(ttlMinutes, ChronoUnit.MINUTES);
-        List<String> rolesList = user.getRole() == PortalRole.MANAGER_ADMIN
-                ? List.of("MANAGER_ADMIN", "MANAGER")
-                : List.of(user.getRole().name());
+        List<String> rolesList = (snRoles != null && !snRoles.isEmpty())
+                ? snRoles
+                : (user.getRole() == PortalRole.MANAGER_ADMIN
+                        ? List.of("MANAGER_ADMIN", "MANAGER", "ADMIN")
+                        : List.of(user.getRole() != null ? user.getRole().name() : "EMPLOYEE"));
 
         JwtClaimsSet.Builder claimsBuilder = JwtClaimsSet.builder()
                 .issuer(issuer)
@@ -154,6 +177,13 @@ public class AuthService {
                 .claim("email", user.getEmail())
                 .claim("name", user.getFullName())
                 .claim("roles", rolesList);
+
+        if (snSysId != null && !snSysId.isBlank()) {
+            claimsBuilder.claim("servicenow_sys_id", snSysId);
+        }
+        if (snGroups != null && !snGroups.isEmpty()) {
+            claimsBuilder.claim("groups", snGroups);
+        }
 
         if (user.getDepartment() != null) {
             claimsBuilder.claim("department", user.getDepartment().name());
@@ -174,14 +204,25 @@ public class AuthService {
         JwtClaimsSet claims = claimsBuilder.build();
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).keyId("northstar-hs256").build();
         String token = jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
-        return new TokenResponse(token, "Bearer", ttlMinutes * 60, authenticated(user));
+        return new TokenResponse(token, "Bearer", ttlMinutes * 60, authenticated(user, snSysId, rolesList, snGroups));
     }
 
     /**
      * Retrieves the authenticated user profile for the current session.
      */
     @Transactional(readOnly = true)
-    public AuthenticatedUser currentUser(UUID id) { return authenticated(findUser(id)); }
+    public AuthenticatedUser currentUser(UUID id) {
+        PortalUser user = findUser(id);
+        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(user.getUsername());
+        String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
+        List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
+                ? list.stream().map(Object::toString).toList()
+                : (user.getRole() == PortalRole.MANAGER_ADMIN ? List.of("MANAGER_ADMIN", "MANAGER", "ADMIN") : List.of(user.getRole() != null ? user.getRole().name() : "EMPLOYEE"));
+        List<String> snGroups = snIdentity.get("groups") instanceof List<?> gList
+                ? gList.stream().map(Object::toString).toList()
+                : List.of();
+        return authenticated(user, snSysId, snRoles, snGroups);
+    }
 
     /**
      * Updates an authenticated user's password.
@@ -434,9 +475,15 @@ public class AuthService {
     }
 
     private static AuthenticatedUser authenticated(PortalUser user) {
-        List<String> roles = user.getRole() == PortalRole.MANAGER_ADMIN
-                ? List.of("MANAGER_ADMIN", "MANAGER")
-                : List.of(user.getRole().name());
+        return authenticated(user, null, null, List.of());
+    }
+
+    private static AuthenticatedUser authenticated(PortalUser user, String snSysId, List<String> rolesList, List<String> groupsList) {
+        List<String> roles = (rolesList != null && !rolesList.isEmpty())
+                ? rolesList
+                : (user.getRole() == PortalRole.MANAGER_ADMIN
+                        ? List.of("MANAGER_ADMIN", "MANAGER", "ADMIN")
+                        : List.of(user.getRole() != null ? user.getRole().name() : "EMPLOYEE"));
         return new AuthenticatedUser(
                 user.getId(),
                 user.getEmployeeId(),
@@ -448,7 +495,9 @@ public class AuthService {
                 user.getManagerId(),
                 user.getManagerName(),
                 user.getOrgGroup(),
-                roles);
+                roles,
+                snSysId,
+                groupsList != null ? groupsList : List.of());
     }
 
     private String generateEmployeeId() {

@@ -65,6 +65,13 @@ import { useAuth } from './auth/AuthContext'
 import type { PortalUser } from './auth/AuthContext'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { LiventoAppShell } from './livento/LiventoAppShell'
+import { EmployeeDashboard } from './requests/EmployeeDashboard'
+import { ServiceCatalogView } from './requests/ServiceCatalogView'
+import { ServiceDetailView } from './requests/ServiceDetailView'
+import { RaiseRequestForm } from './requests/RaiseRequestForm'
+import { MyRequestsView } from './requests/MyRequestsView'
+import { RequestDetailView } from './requests/RequestDetailView'
+import type { CatalogServiceItem } from './requests/catalogData'
 
 /** Table view item representing an employee service request in the portal. */
 type Request = { id: string; backendId?: string; title: string; category: string; status: string; date: string; createdAt?: string; color: string; description?: string; requesterId?: string; requestedForId?: string; approverId?: string }
@@ -364,6 +371,7 @@ export default function App() {
   const [catalogStale, setCatalogStale] = useState(false)
   const [catalogFilter, setCatalogFilter] = useState('All teams')
   const [selectedService, setSelectedService] = useState<string | null>(null)
+  const [selectedCatalogItem, setSelectedCatalogItem] = useState<CatalogServiceItem | null>(null)
   const [dynamicFormDef, setDynamicFormDef] = useState<{ intro: string; fields: RequestField[] } | null>(null)
   const [requestFields, setRequestFields] = useState<Record<string, string>>({})
   const [approvers, setApprovers] = useState<Approver[]>([])
@@ -659,17 +667,45 @@ export default function App() {
   const loadWorkspace = async () => {
     setWorkspaceLoading(true); setWorkspaceError('')
     try {
-      // 1. Live ServiceNow Integration fetches
-      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes] = await Promise.all([
+      // 1. Live ServiceNow Integration fetches & Northstar request service fetches
+      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes, localRequestsRes, approvalResponse] = await Promise.all([
         apiFetch('/api/integration/incidents?limit=50').catch(() => null),
         apiFetch('/api/integration/requests?limit=50').catch(() => null),
         apiFetch('/api/integration/changes?limit=50').catch(() => null),
         apiFetch('/api/integration/problems?limit=50').catch(() => null),
         apiFetch('/api/integration/dashboard/stats').catch(() => null),
+        apiFetch('/api/requests?page=0&size=50').catch(() => null),
+        apiFetch('/api/approvals/pending').catch(() => null),
       ])
 
       let loadedIncidents = false
       let loadedRequests = false
+      const mappedRequests: any[] = []
+
+      // Prioritize local Northstar requests (which contain full MySQL entity UUIDs, history, and ServiceNow link)
+      if (localRequestsRes && localRequestsRes.ok) {
+        const localPage = await localRequestsRes.json()
+        const localItems = Array.isArray(localPage.content) ? localPage.content : (Array.isArray(localPage) ? localPage : [])
+        for (const r of localItems) {
+          mappedRequests.push({
+            backendId: r.id,
+            id: r.requestNumber || r.id,
+            title: r.serviceName || 'Service Request',
+            category: 'Service request',
+            status: (r.status || 'PENDING_APPROVAL').replaceAll('_', ' '),
+            date: new Date(r.createdAt || Date.now()).toLocaleDateString(),
+            createdAt: r.createdAt,
+            color: 'amber',
+            description: r.description || '',
+            requesterId: r.requestedForId || r.requesterId || user?.username || 'Employee',
+            serviceNowNumber: r.fields?.serviceNowNumber || r.fields?.serviceNowReqNumber || (r.requestNumber?.startsWith('REQ') ? r.requestNumber : undefined),
+            serviceNowRitmNumber: r.fields?.serviceNowRitmNumber,
+          })
+        }
+        if (mappedRequests.length > 0) {
+          loadedRequests = true
+        }
+      }
 
       if (snIncidentsRes && snIncidentsRes.ok) {
         const incList = await snIncidentsRes.json()
@@ -695,20 +731,28 @@ export default function App() {
       if (snRequestsRes && snRequestsRes.ok) {
         const reqList = await snRequestsRes.json()
         if (Array.isArray(reqList) && reqList.length > 0) {
-          setRequests(reqList.map((r: any) => ({
-            backendId: r.sys_id,
-            id: r.number,
-            title: r.short_description || 'Service Catalog Request',
-            category: 'Service request',
-            status: r.stage ? r.stage.replaceAll('_', ' ') : (r.state === '3' ? 'Completed' : 'In fulfillment'),
-            date: new Date(r.sys_created_on || Date.now()).toLocaleDateString(),
-            createdAt: r.sys_created_on,
-            color: 'amber',
-            description: r.description || '',
-            requesterId: typeof r.requested_for === 'object' ? r.requested_for?.display_value : (r.requested_for || 'Employee'),
-          })))
+          for (const r of reqList) {
+            if (!mappedRequests.some((mr) => mr.id === r.number || mr.serviceNowNumber === r.number)) {
+              mappedRequests.push({
+                backendId: r.sys_id,
+                id: r.number,
+                title: r.short_description || 'Service Catalog Request',
+                category: 'Service request',
+                status: r.stage ? r.stage.replaceAll('_', ' ') : (r.state === '3' ? 'Completed' : 'In fulfillment'),
+                date: new Date(r.sys_created_on || Date.now()).toLocaleDateString(),
+                createdAt: r.sys_created_on,
+                color: 'amber',
+                description: r.description || '',
+                requesterId: typeof r.requested_for === 'object' ? r.requested_for?.display_value : (r.requested_for || 'Employee'),
+              })
+            }
+          }
           loadedRequests = true
         }
+      }
+
+      if (loadedRequests) {
+        setRequests(mappedRequests)
       }
 
       if (snChangesRes && snChangesRes.ok) {
@@ -743,32 +787,23 @@ export default function App() {
         if (stats.totalChanges) setChangesCount(stats.totalChanges)
       }
 
-      // Fallback for incident/request/approval if integration endpoint is empty
-      if (!loadedIncidents || !loadedRequests) {
-        const [requestResponse, approvalResponse, incidentResponse] = await Promise.all([
-          apiFetch('/api/requests?page=0&size=50').catch(() => null),
-          apiFetch('/api/approvals/pending').catch(() => null),
-          apiFetch('/api/incidents').catch(() => null),
-        ])
-        if (incidentResponse && incidentResponse.ok && !loadedIncidents) {
-          const incidentData = await incidentResponse.json() as IncidentRecord[]
-          setIncidentRows(incidentData)
-        }
-        if (requestResponse && requestResponse.ok && !loadedRequests) {
-          const requestPage = await requestResponse.json() as any
-          setRequests((requestPage.content ?? []).map((r: any) => ({
-            backendId: r.id, id: r.requestNumber, title: r.serviceName, category: 'Service request',
-            status: r.status.replaceAll('_', ' '), date: new Date(r.createdAt).toLocaleDateString(),
-            createdAt: r.createdAt, color: 'amber', description: r.description,
-          })))
-        }
-        if (approvalResponse && approvalResponse.ok) {
-          const approvalData = await approvalResponse.json() as any[]
+      if (approvalResponse && approvalResponse.ok) {
+        const approvalData = await approvalResponse.json() as any[]
+        if (Array.isArray(approvalData)) {
           setApprovals(approvalData.filter((a) => a.decision === 'PENDING').map((a) => ({
             id: a.id, requestId: a.requestId, requestNumber: a.requestNumber, title: a.serviceName,
             employee: a.requesterId, initials: (a.requesterId || 'NA').slice(0, 2).toUpperCase(),
             requested: new Date(a.createdAt).toLocaleDateString(),
           })))
+        }
+      }
+
+      // Fallback for incidents if integration endpoint was empty
+      if (!loadedIncidents) {
+        const incidentResponse = await apiFetch('/api/incidents').catch(() => null)
+        if (incidentResponse && incidentResponse.ok) {
+          const incidentData = await incidentResponse.json() as IncidentRecord[]
+          setIncidentRows(incidentData)
         }
       }
     } catch (cause) {
@@ -979,6 +1014,98 @@ export default function App() {
   if (!user) return <AuthScreen />
 
   /**
+   * Submits a modern redesigned service catalog request directly to Request Service (POST /api/requests).
+   * Persists record in MySQL database and synchronizes with ServiceNow.
+   */
+  async function handleModernRequestSubmit(payload: any) {
+    try {
+      setBusy(true)
+      const idempotencyKey = crypto.randomUUID()
+      const response = await apiFetch('/api/requests', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify({
+          serviceName: payload.serviceName,
+          description: payload.justification || `Request for ${payload.serviceName}`,
+          requestedForId: user?.id ?? '',
+          approverId: payload.approverId,
+          fields: {
+            ...payload.variables,
+            reason: payload.justification || `Request for ${payload.serviceName}`,
+            justification: payload.justification || '',
+            urgency: payload.urgency || 'MEDIUM',
+            deliveryLocation: payload.deliveryLocation || '',
+            username: user?.username || user?.email || '',
+            email: user?.email || '',
+            approverName: payload.approverName || '',
+          },
+        }),
+      })
+
+      if (!response.ok) {
+        const body = (await response.json().catch(() => ({}))) as { detail?: string; message?: string }
+        throw new Error(body.detail || body.message || `Request submission failed (${response.status})`)
+      }
+
+      const result = (await response.json()) as {
+        id: string
+        requestNumber?: string
+        status?: string
+        fields?: Record<string, any>
+        createdAt?: string
+      }
+      const dateValue = result.createdAt ? new Date(result.createdAt) : new Date()
+      const date = dateValue.toLocaleDateString()
+      const requestNumber =
+        result.requestNumber ||
+        `REQ-2026-${(result.id || crypto.randomUUID()).replace(/-/g, '').slice(0, 5).toUpperCase()}`
+      const status = (result.status || 'PENDING_APPROVAL').replaceAll('_', ' ')
+      const snNumber = result.fields?.serviceNowNumber || result.fields?.serviceNowReqNumber || (requestNumber.startsWith('REQ') ? requestNumber : undefined)
+
+      setRequests((current) => [
+        {
+          id: requestNumber,
+          backendId: result.id,
+          title: payload.serviceName,
+          category: payload.category || 'Service Request',
+          status,
+          date,
+          createdAt: result.createdAt,
+          color: 'amber',
+          description: payload.justification,
+          requesterId: user?.id,
+          requestedForId: user?.id,
+          approverId: payload.approverId,
+          serviceNowNumber: snNumber,
+          serviceNowRitmNumber: result.fields?.serviceNowRitmNumber,
+        },
+        ...current.filter((c) => c.id !== requestNumber && c.backendId !== result.id),
+      ])
+
+      setToast(`Request ${requestNumber} successfully created and submitted!`)
+      void loadWorkspace()
+
+      return {
+        id: result.id,
+        requestNumber,
+        serviceName: payload.serviceName,
+        status,
+        serviceNowNumber: snNumber,
+        serviceNowRitmNumber: result.fields?.serviceNowRitmNumber,
+        createdAt: result.createdAt || new Date().toISOString(),
+      }
+    } catch (cause) {
+      setToast(cause instanceof Error ? cause.message : 'Could not submit the request')
+      throw cause
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /**
    * Submits a validated service catalog request to the Request Service (POST /api/requests).
    * - Validates static and conditional required fields.
    * - Requires selecting an active manager/administrator approver.
@@ -1014,7 +1141,8 @@ export default function App() {
         body: JSON.stringify({
           short_description: service,
           description: details,
-          requested_for: user?.email || user?.id || 'admin',
+          requested_for: user?.servicenowSysId || user?.username || user?.email || '',
+          opened_by: user?.servicenowSysId || user?.username || user?.email || '',
           special_instructions: `Approver: ${approverName}`,
           variables: requestFields,
         }),
@@ -1837,17 +1965,148 @@ export default function App() {
             </Button>
           </Paper>
         ) : active === 'Request Detail' && requestDetail ? (
-          <RequestDetailReport
-            request={requestDetail}
-            history={requestHistory}
-            requesterName={user?.id === requestDetail.requesterId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === requestDetail.requesterId)?.fullName || requestDetail.requesterId}
-            requestedForName={user?.id === requestDetail.requestedForId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === requestDetail.requestedForId)?.fullName || requestDetail.requestedForId}
-            approverName={approvers.find((candidate) => candidate.id === requestDetail.approverId)?.fullName}
+          <RequestDetailView
+            request={{
+              id: requestDetail.id,
+              requestNumber: requestDetail.requestNumber || requestDetail.id,
+              serviceName: requestDetail.serviceName || 'Service Request',
+              category: (requestDetail as any).category || 'Standard Catalog',
+              status: requestDetail.status,
+              urgency: (requestDetail as any).urgency || '3 - Moderate',
+              priority: (requestDetail as any).priority || '3 - Moderate',
+              justification: requestDetail.description,
+              deliveryLocation: (requestDetail as any).deliveryLocation || requestDetail.fields?.deliveryLocation || 'Corporate HQ',
+              specialInstructions: (requestDetail as any).specialInstructions,
+              requesterName: user?.id === requestDetail.requesterId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === requestDetail.requesterId)?.fullName || requestDetail.requesterId,
+              requestedForName: user?.id === requestDetail.requestedForId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === requestDetail.requestedForId)?.fullName || requestDetail.requestedForId,
+              approverName: approvers.find((candidate) => candidate.id === requestDetail.approverId)?.fullName,
+              createdAt: requestDetail.createdAt,
+              variables: requestDetail.fields || {},
+              servicenowReqNumber: requestDetail.externalId || (requestDetail as any).servicenowReqNumber,
+              servicenowRitmNumber: (requestDetail as any).servicenowRitmNumber,
+              servicenowSyncStatus: (requestDetail as any).syncStatus || (requestDetail.externalId ? 'SYNCHRONIZED' : 'IN_PROGRESS'),
+            }}
+            timeline={requestHistory.map((h) => ({
+              action: h.action,
+              actorName: (h as any).actorName || h.actorId || 'System Process',
+              comments: h.comment || (h as any).note || '',
+              timestamp: h.createdAt || Date.now(),
+            }))}
             onBack={() => { setActive('Requests'); setRequestDetail(null) }}
-            apiFetch={apiFetch}
-            setToast={setToast}
-            onRefreshWorkspace={loadWorkspace}
-            onAddItem={() => setActive('Service catalog')}
+            onSyncWithServiceNow={async () => {
+              const res = await apiFetch(`/api/requests/${requestDetail.id}/sync`, { method: 'POST' })
+              if (res.ok) {
+                const updated = await res.json() as RequestDetail
+                setRequestDetail(updated)
+                setToast('Synchronized successfully with ServiceNow.')
+                void loadWorkspace()
+              }
+            }}
+            onCancelRequest={async () => {
+              const res = await apiFetch(`/api/requests/${requestDetail.id}/cancel`, { method: 'POST' })
+              if (res.ok) {
+                const updated = await res.json() as RequestDetail
+                setRequestDetail(updated)
+                setToast('Request cancelled.')
+                void loadWorkspace()
+              }
+            }}
+          />
+        ) : active === 'Service Details' && selectedCatalogItem ? (
+          <ServiceDetailView
+            service={selectedCatalogItem}
+            onBack={() => setActive('Service catalog')}
+            onProceedToRaise={(svc) => {
+              setSelectedCatalogItem(svc)
+              setActive('Raise Request')
+            }}
+          />
+        ) : active === 'Raise Request' && selectedCatalogItem ? (
+          <RaiseRequestForm
+            service={selectedCatalogItem}
+            user={user}
+            approvers={approvers}
+            onCancel={() => setActive('Service Details')}
+            onNavigate={(page) => {
+              setSelectedCatalogItem(null)
+              setActive(page)
+            }}
+            onSubmit={async (payload) => {
+              return await handleModernRequestSubmit(payload)
+            }}
+          />
+        ) : (active === 'Service catalog' || active === 'Service Catalog') ? (
+          <ServiceCatalogView
+            onSelectServiceDetail={(svc) => {
+              setSelectedCatalogItem(svc)
+              setActive('Service Details')
+            }}
+          />
+        ) : (active === 'Requests' || active === 'My requests') ? (
+          <MyRequestsView
+            requests={requests.map((r) => ({
+              id: r.backendId || r.id,
+              requestNumber: r.id,
+              serviceName: r.title,
+              status: r.status,
+              createdAt: r.createdAt || r.date,
+              requesterName: user?.fullName,
+              requestedForName: user?.id === r.requestedForId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === r.requestedForId)?.fullName || user?.fullName,
+              department: user?.department || undefined,
+            }))}
+            loading={workspaceLoading}
+            error={workspaceError || null}
+            onOpenRequest={(req) => {
+              const found = requests.find((r) => (r.backendId || r.id) === req.id)
+              if (found) {
+                void openRequest(found)
+              } else {
+                void openRequest({
+                  id: req.requestNumber,
+                  backendId: req.id,
+                  title: req.serviceName,
+                  category: 'Service Request',
+                  status: req.status,
+                  date: req.createdAt,
+                  color: 'amber',
+                })
+              }
+            }}
+            onNewRequest={() => setActive('Service catalog')}
+            onRefresh={loadWorkspace}
+          />
+        ) : (active === 'Overview' || active === 'Dashboard') && !isManagerAdmin ? (
+          <EmployeeDashboard
+            user={user}
+            requests={requests.map((r) => ({
+              id: r.backendId || r.id,
+              requestNumber: r.id,
+              serviceName: r.title,
+              status: r.status,
+              createdAt: r.createdAt || r.date,
+            }))}
+            approvalsCount={approvals.length}
+            onNavigate={(page) => setActive(page)}
+            onSelectService={(svc) => {
+              setSelectedCatalogItem(svc)
+              setActive('Service Details')
+            }}
+            onOpenRequest={(req) => {
+              const found = requests.find((r) => (r.backendId || r.id) === req.id)
+              if (found) {
+                void openRequest(found)
+              } else {
+                void openRequest({
+                  id: req.requestNumber,
+                  backendId: req.id,
+                  title: req.serviceName,
+                  category: 'Service Request',
+                  status: req.status,
+                  date: req.createdAt,
+                  color: 'amber',
+                })
+              }
+            }}
           />
         ) : selectedService ? <ServiceRequestForm service={selectedService} dynamicForm={dynamicFormDef} values={requestFields} setValues={setRequestFields} approvers={approvers} approversLoading={approversLoading} busy={busy} onCancel={() => { setSelectedService(null); setDynamicFormDef(null); setRequestFields({}) }} onSubmit={() => void submitRequest(selectedService)} /> : active === 'Request receipt' && receipt ? <RequestReceipt receipt={receipt} onRequests={() => setActive('Requests')} onCatalog={() => setActive('Service catalog')} /> : active === 'Settings' ? <PasswordSettings onNavigate={(page) => setActive(page)} setToast={setToast} /> : active === 'User access' && isManagerAdmin ? <UserAccessPage /> : (active === 'Admin dashboard' || (isManagerAdmin && (active === 'Overview' || active === 'Dashboard'))) ? <SharedAdminDashboard requestsCount={requests.length} pendingApprovalsCount={approvals.length} openIncidentsCount={incidentRows.filter((i) => !['RESOLVED','CLOSED'].includes(i.status)).length} p1IncidentsCount={incidentRows.filter((i) => i.priority?.includes('1') || i.priority?.toLowerCase().includes('critical')).length} problemsCount={problems.filter((p) => !['RESOLVED', 'CLOSED'].includes(p.status?.toUpperCase() || '')).length} changesCount={changesCount} incidentsList={incidentRows.filter((i) => !['RESOLVED','CLOSED'].includes(i.status))} requestsList={requests} onNavigate={(page) => setActive(page)} onRefresh={loadWorkspace} onOpenIncident={openIncident} onOpenRequest={openRequest} onBack={handleGlobalBack} setToast={setToast} /> : active === 'Incidents' ? (
           <Paper className="content-card">
@@ -2822,7 +3081,7 @@ export default function App() {
   )
 }
 
-function RequestDetailReport({
+export function RequestDetailReport({
   request,
   history,
   requesterName,

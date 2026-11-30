@@ -82,16 +82,16 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
 
   // Map active to standard Livento tabs
   const getActiveTab = () => {
-    if (active === 'Overview' || active === 'Admin dashboard' || active === 'Dashboard') {
+    if (active === 'Overview' || active === 'Admin dashboard' || active === 'Dashboard' || active === 'Employee Dashboard') {
       return 'Dashboard'
     }
     if (active === 'Incidents' || active === 'Incident Detail') {
       return 'Incidents'
     }
-    if (active === 'Service catalog') {
+    if (active === 'Service catalog' || active === 'Service Catalog' || active === 'Service Details' || active === 'Raise Request') {
       return 'Service Catalog'
     }
-    if (active === 'Requests' || active === 'Request Detail' || active === 'Request receipt') {
+    if (active === 'Requests' || active === 'My requests' || active === 'Request Detail' || active === 'Request receipt') {
       return 'Requests'
     }
     if (active === 'Changes') {
@@ -192,7 +192,15 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
       (active === 'Incident Detail' ||
         active === 'Request Detail' ||
         active === 'Settings' ||
-        active === 'User access')
+        active === 'User access' ||
+        active === 'Service Details' ||
+        active === 'Raise Request' ||
+        active === 'Service catalog' ||
+        active === 'Service Catalog' ||
+        active === 'Requests' ||
+        active === 'My requests' ||
+        active === 'Employee Dashboard' ||
+        active === 'Overview')
     ) {
       return <div className="livento-card">{children}</div>
     }

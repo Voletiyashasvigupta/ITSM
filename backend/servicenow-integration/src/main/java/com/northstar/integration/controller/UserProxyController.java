@@ -118,4 +118,15 @@ public class UserProxyController {
     public Map<String, Object> getUser(@PathVariable("username") String username) {
         return client.getUserByUsername(username);
     }
+
+    @GetMapping("/{identifier}/identity")
+    public Map<String, Object> getUserIdentity(@PathVariable("identifier") String identifier) {
+        return client.getUserIdentity(identifier);
+    }
+
+    @GetMapping("/resolve/{identifier}")
+    public Map<String, Object> resolveUser(@PathVariable("identifier") String identifier) {
+        String sysId = client.resolveUserSysId(identifier);
+        return Map.of("sysId", sysId, "identifier", identifier);
+    }
 }

@@ -1,6 +1,7 @@
 package com.northstar.auth.integration;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import org.slf4j.Logger;
@@ -28,6 +29,22 @@ public class ServiceNowUserSyncClient {
                 .baseUrl(baseUrl)
                 .requestFactory(factory)
                 .build();
+    }
+
+    /**
+     * Retrieves user identity, group memberships, and effective roles directly from ServiceNow.
+     */
+    public Map<String, Object> getUserIdentity(String identifier) {
+        if (identifier == null || identifier.isBlank()) return Collections.emptyMap();
+        try {
+            return restClient.get()
+                    .uri("/users/{identifier}/identity", identifier.trim())
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+        } catch (Exception ex) {
+            log.warn("Could not retrieve ServiceNow identity for {}: {}", identifier, ex.getMessage());
+            return Collections.emptyMap();
+        }
     }
 
     /**

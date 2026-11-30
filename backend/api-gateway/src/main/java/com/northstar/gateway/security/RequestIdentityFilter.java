@@ -8,63 +8,55 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
+import java.util.Collection;
 import java.util.UUID;
 
 /**
- * Global gateway filter that sanitizes identity headers and injects verified user identity and correlation IDs.
- *
- * <p><b>Purpose:</b> Prevents header-spoofing attacks by stripping any incoming client-provided
- * {@code X-Authenticated-User} header and replacing it with the cryptographically verified JWT subject. Also
- * ensures a valid {@code X-Correlation-ID} exists for distributed request tracing.
- *
- * <p><b>Downstream / Workflow:</b> Executes at the end of the gateway filter chain just before the request
- * is forwarded across the network to downstream services (e.g. Request Service, Catalog Service). Downstream
- * services trust the {@code X-Authenticated-User} header set by this filter.
+ * Global gateway filter that sanitizes identity headers and injects verified user identity,
+ * ServiceNow user sys_id, roles, and correlation IDs.
  */
 @Component
 public class RequestIdentityFilter implements GlobalFilter, Ordered {
 
-    /**
-     * Intercepts the reactive web exchange to extract the authenticated user subject from the security context.
-     *
-     * <p><b>Purpose:</b> Reads the authenticated {@link JwtAuthenticationToken} from the reactive exchange principal.
-     *
-     * <p><b>Downstream / Workflow:</b> Passes the extracted subject string to {@link #forward} to mutate headers
-     * and proceed down the gateway filter chain.
-     *
-     * @param exchange The current ServerWebExchange.
-     * @param chain The gateway filter chain.
-     * @return Mono completing when the downstream chain finishes.
-     */
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         return exchange.getPrincipal()
                 .map(principal -> principal instanceof JwtAuthenticationToken authentication
-                        ? authentication.getToken().getSubject() : "")
-                .defaultIfEmpty("")
-                .flatMap(subject -> forward(exchange, chain, subject.isBlank() ? null : subject));
+                        ? authentication : null)
+                .flatMap(auth -> forward(exchange, chain, auth))
+                .switchIfEmpty(Mono.defer(() -> forward(exchange, chain, null)));
     }
 
-    /**
-     * Mutates request headers to strip untrusted caller identity and append verified headers.
-     *
-     * <p><b>Purpose:</b> Removes caller-supplied {@code X-Authenticated-User}, injects the verified JWT subject,
-     * and generates or preserves a sanitised {@code X-Correlation-ID}.
-     *
-     * <p><b>Downstream / Workflow:</b> Forwards the mutated request down the {@link GatewayFilterChain} toward the
-     * target microservice.
-     *
-     * @param exchange The reactive exchange.
-     * @param chain The gateway filter chain.
-     * @param subject The verified user subject (or null if unauthenticated).
-     * @return Mono representing the completed forwarding operation.
-     */
-    private Mono<Void> forward(ServerWebExchange exchange, GatewayFilterChain chain, String subject) {
+    private Mono<Void> forward(ServerWebExchange exchange, GatewayFilterChain chain, JwtAuthenticationToken auth) {
         ServerHttpRequest request = exchange.getRequest().mutate().headers(headers -> {
             headers.remove("X-Authenticated-User");
-            if (subject != null && !subject.isBlank()) headers.set("X-Authenticated-User", subject);
+            headers.remove("X-ServiceNow-User-SysId");
+            headers.remove("X-Authenticated-Roles");
+            headers.remove("X-Authenticated-Groups");
+
+            if (auth != null) {
+                String subject = auth.getToken().getSubject();
+                if (subject != null && !subject.isBlank()) {
+                    headers.set("X-Authenticated-User", subject);
+                }
+                Object snSysId = auth.getToken().getClaims().get("servicenow_sys_id");
+                if (snSysId != null) {
+                    headers.set("X-ServiceNow-User-SysId", String.valueOf(snSysId));
+                }
+                Object roles = auth.getToken().getClaims().get("roles");
+                if (roles instanceof Collection<?> rList) {
+                    headers.set("X-Authenticated-Roles", String.join(",", rList.stream().map(Object::toString).toList()));
+                }
+                Object groups = auth.getToken().getClaims().get("groups");
+                if (groups instanceof Collection<?> gList) {
+                    headers.set("X-Authenticated-Groups", String.join(",", gList.stream().map(Object::toString).toList()));
+                }
+            }
+
             String correlationId = headers.getFirst("X-Correlation-ID");
-            if (correlationId == null || !correlationId.matches("[A-Za-z0-9._-]{1,100}")) headers.set("X-Correlation-ID", UUID.randomUUID().toString());
+            if (correlationId == null || !correlationId.matches("[A-Za-z0-9._-]{1,100}")) {
+                headers.set("X-Correlation-ID", UUID.randomUUID().toString());
+            }
         }).build();
         return chain.filter(exchange.mutate().request(request).build());
     }

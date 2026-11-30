@@ -80,8 +80,17 @@ public class RequestSubmissionService {
             resolvedApproverId = resolvedApproverId.trim();
         }
 
+        java.util.Map<String, String> resolvedFields = new java.util.HashMap<>(input.fields() == null ? java.util.Map.of() : input.fields());
+        if ((resolvedFields.get("reason") == null || resolvedFields.get("reason").isBlank())) {
+            if (resolvedFields.get("justification") != null && !resolvedFields.get("justification").isBlank()) {
+                resolvedFields.put("reason", resolvedFields.get("justification").trim());
+            } else if (input.description() != null && !input.description().isBlank()) {
+                resolvedFields.put("reason", input.description().trim());
+            }
+        }
+
         RequestSubmission authorizedInput = new RequestSubmission(
-                input.serviceName(), input.description(), requestedForId, resolvedApproverId, input.fields());
+                input.serviceName(), input.description(), requestedForId, resolvedApproverId, resolvedFields);
         validateServiceFields(authorizedInput);
         ServiceRequestEntity existing = requests.findByIdempotencyKey(idempotencyKey).orElse(null);
         if (existing != null) return existing(existing, requesterId, authorizedInput);

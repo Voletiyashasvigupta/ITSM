@@ -61,8 +61,8 @@ public class JwtSecurityConfiguration {
                 .authorizeExchange(exchange -> exchange
                         .pathMatchers("/actuator/health/**", "/api/auth/login", "/api/auth/register").permitAll()
                         .pathMatchers("/api/admin/**", "/api/auth/admin/**", "/api/integration/status")
-                        .hasRole("MANAGER_ADMIN")
-                        .pathMatchers("/api/audit/**").hasAnyRole("MANAGER_ADMIN", "AUDITOR")
+                        .hasAnyRole("ADMIN", "MANAGER_ADMIN")
+                        .pathMatchers("/api/audit/**").hasAnyRole("ADMIN", "MANAGER_ADMIN", "AUDITOR")
                         .pathMatchers("/api/auth/internal/**").denyAll()
                         .anyExchange().authenticated())
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt
@@ -124,11 +124,19 @@ public class JwtSecurityConfiguration {
                     if (!(value instanceof String role)) continue;
                     String normalized = role.trim().toUpperCase(Locale.ROOT);
                     if (normalized.equals("ADMIN") || normalized.equals("ADMINISTRATOR") || normalized.equals("MANAGER_ADMIN")) {
+                        authorities.add(new SimpleGrantedAuthority("ROLE_ADMIN"));
                         authorities.add(new SimpleGrantedAuthority("ROLE_MANAGER_ADMIN"));
                         authorities.add(new SimpleGrantedAuthority("ROLE_MANAGER"));
-                    } else if (normalized.equals("MANAGER")) {
+                    } else if (normalized.equals("MANAGER") || normalized.equals("ITSM_MANAGER") || normalized.equals("ASSET_MANAGER") || normalized.equals("CHANGE_MANAGER")) {
                         authorities.add(new SimpleGrantedAuthority("ROLE_MANAGER"));
-                    } else if (normalized.matches("EMPLOYEE|APPROVER|FULFILLER|SERVICE_DESK_AGENT|HR_ADMINISTRATOR|AUDITOR")) {
+                        authorities.add(new SimpleGrantedAuthority("ROLE_" + normalized));
+                    } else if (normalized.equals("ITSM_ANALYST")) {
+                        authorities.add(new SimpleGrantedAuthority("ROLE_ITSM_ANALYST"));
+                        authorities.add(new SimpleGrantedAuthority("ROLE_ANALYST"));
+                    } else if (normalized.equals("ASSET_TECHNICIAN")) {
+                        authorities.add(new SimpleGrantedAuthority("ROLE_ASSET_TECHNICIAN"));
+                        authorities.add(new SimpleGrantedAuthority("ROLE_TECHNICIAN"));
+                    } else {
                         authorities.add(new SimpleGrantedAuthority("ROLE_" + normalized));
                     }
                 }
