@@ -39,6 +39,7 @@ export interface RequestItem {
   department?: string
   servicenowReqNumber?: string
   servicenowRitmNumber?: string
+  serviceNowSysId?: string
 }
 
 export interface MyRequestsViewProps {
@@ -348,11 +349,11 @@ export const MyRequestsView: React.FC<MyRequestsViewProps> = ({
                         />
                       </TableCell>
                       <TableCell>
-                        {req.servicenowReqNumber ? (
+                        {req.servicenowReqNumber || req.servicenowRitmNumber ? (
                           <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
                             <SyncRounded sx={{ fontSize: 15, color: '#059669' }} />
                             <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#059669' }}>
-                              {req.servicenowReqNumber}
+                              {req.servicenowReqNumber || req.servicenowRitmNumber}
                             </Typography>
                           </Box>
                         ) : (

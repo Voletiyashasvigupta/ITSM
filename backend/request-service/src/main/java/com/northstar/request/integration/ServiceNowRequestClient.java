@@ -1,13 +1,14 @@
 package com.northstar.request.integration;
 
 import java.time.Duration;
+import java.net.http.HttpClient;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -22,9 +23,9 @@ public class ServiceNowRequestClient {
     private static final Logger log = LoggerFactory.getLogger(ServiceNowRequestClient.class);
     private final RestClient restClient;
 
-    public ServiceNowRequestClient(@Value("${SERVICENOW_INTEGRATION_URL:http://servicenow-integration:8089/integration}") String baseUrl) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(5));
+    public ServiceNowRequestClient(@Value("${SERVICENOW_INTEGRATION_URL:http://localhost:8089/integration}") String baseUrl) {
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
         factory.setReadTimeout(Duration.ofSeconds(15));
         this.restClient = RestClient.builder()
                 .baseUrl(baseUrl)
@@ -40,15 +41,19 @@ public class ServiceNowRequestClient {
      */
     public Map<String, Object> createRequest(Map<String, Object> payload) {
         try {
-            return restClient.post()
+            Map<String, Object> response = restClient.post()
                     .uri("/requests")
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(payload)
                     .retrieve()
                     .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            if (response == null || response.isEmpty()) {
+                throw new IllegalStateException("ServiceNow returned an empty request response");
+            }
+            return response;
         } catch (Exception ex) {
             log.warn("ServiceNow request creation skipped or failed (falling back to local): {}", ex.getMessage());
-            return null;
+            throw new IllegalStateException("ServiceNow request creation failed", ex);
         }
     }
 
@@ -57,13 +62,15 @@ public class ServiceNowRequestClient {
      */
     public Map<String, Object> getRequest(String sysId) {
         try {
-            return restClient.get()
+            Map<String, Object> response = restClient.get()
                     .uri("/requests/" + sysId)
                     .retrieve()
                     .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            if (response == null || response.isEmpty()) throw new IllegalStateException("ServiceNow returned an empty request lookup response");
+            return response;
         } catch (Exception ex) {
             log.warn("ServiceNow request lookup failed for {}: {}", sysId, ex.getMessage());
-            return null;
+            throw new IllegalStateException("ServiceNow request lookup failed", ex);
         }
     }
 
@@ -76,15 +83,17 @@ public class ServiceNowRequestClient {
      */
     public Map<String, Object> updateRequest(String sysId, Map<String, Object> payload) {
         try {
-            return restClient.patch()
+            Map<String, Object> response = restClient.patch()
                     .uri("/requests/" + sysId)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(payload)
                     .retrieve()
                     .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            if (response == null || response.isEmpty()) throw new IllegalStateException("ServiceNow returned an empty request update response");
+            return response;
         } catch (Exception ex) {
             log.warn("ServiceNow request update failed for {}: {}", sysId, ex.getMessage());
-            return null;
+            throw new IllegalStateException("ServiceNow request update failed", ex);
         }
     }
 }

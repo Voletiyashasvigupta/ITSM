@@ -9,9 +9,14 @@ Write-Host "==========================================================" -Foregro
 
 # 1. Authenticate as Admin
 Write-Host "`n[1/6] Authenticating as Admin..." -ForegroundColor Yellow
+$adminPassword = $env:NORTHSTAR_SEED_ADMIN_PASSWORD
+if ([string]::IsNullOrWhiteSpace($adminPassword)) {
+    Write-Error "Set NORTHSTAR_SEED_ADMIN_PASSWORD before running this demo data seeder."
+    exit 1
+}
 $loginPayload = @{
     username = "admin"
-    password = "NorthstarLocal2026!"
+    password = $adminPassword
 } | ConvertTo-Json
 
 try {

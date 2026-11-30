@@ -55,6 +55,13 @@ export interface RaiseRequestFormProps {
   onSubmit?: (formData: any) => Promise<SubmissionResult | any>
 }
 
+const SERVICE_NOW_ASSET_ITEMS: Record<string, string> = {
+  'Standard 24-inch Monitor': '1d7e0b51186a1d001017ed13c02bccd6',
+  'Standard 22-inch Monitor': '3022c182d52d3904c602d97466d5a6b1',
+  'Plantronics Wideband Headset': '381cc3dd182a1d001017ed13c02bccce',
+  'Wireless Keyboard and Mouse': '729166dc47d20950f53d37d2846d434a',
+}
+
 export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   service,
   user,
@@ -65,7 +72,7 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
 }) => {
   const isAssetPurchase = service.id === 'asset-purchase'
   const products = service.fields.find((field) => field.name === 'assetCategory')?.options ?? []
-  const [cart, setCart] = useState<Array<{ id: number; product: string; configuration: string; quantity: number; unitCost: string }>>([])
+  const [cart, setCart] = useState<Array<{ id: number; product: string; configuration: string; quantity: number; unitCost: string; serviceNowItemId: string }>>([])
   const [nextCartId, setNextCartId] = useState(1)
   const [cartDraft, setCartDraft] = useState({ product: products[0] ?? '', configuration: '', quantity: 1, unitCost: '' })
   const cartTotal = cart.reduce((sum, item) => sum + item.quantity * (Number(item.unitCost) || 0), 0)
@@ -82,8 +89,12 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
     }
   })
 
-  const defaultApproverId = user.managerId || (approvers.length > 0 ? approvers[0].id : 'a40b3d44-ccf5-4eb7-9956-b203b9d488b1')
-  const defaultApproverName = user.managerName || (approvers.length > 0 ? approvers[0].fullName : 'Sarah Jenkins')
+  const hasDistinctManager = Boolean(user.managerId && user.managerId !== user.id)
+  const eligibleApprover = hasDistinctManager
+    ? approvers.find((candidate) => candidate.id === user.managerId) ?? { id: user.managerId!, fullName: user.managerName || 'Assigned Personal Manager' }
+    : undefined
+  const defaultApproverId = eligibleApprover?.id ?? 'ADMIN_TRIAGE'
+  const defaultApproverName = eligibleApprover?.fullName ?? 'Administrator Queue'
 
   const [fieldValues, setFieldValues] = useState<Record<string, any>>(initialFields)
   const [urgency, setUrgency] = useState<string>('3 - Moderate')
@@ -306,7 +317,7 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                         </FormControl>
                         <TextField size="small" type="number" label="Quantity" slotProps={{ htmlInput: { min: 1, step: 1 } }} value={cartDraft.quantity} onChange={(e) => setCartDraft((draft) => ({ ...draft, quantity: Math.max(1, Number.parseInt(e.target.value, 10) || 1) }))} />
                         <TextField size="small" type="number" label="Est. unit cost (USD)" slotProps={{ htmlInput: { min: 0, step: '0.01' } }} value={cartDraft.unitCost} onChange={(e) => setCartDraft((draft) => ({ ...draft, unitCost: e.target.value }))} />
-                        <Button variant="contained" startIcon={<AddShoppingCartRounded />} disabled={!cartDraft.product || !cartDraft.configuration || cartDraft.unitCost === '' || Number(cartDraft.unitCost) < 0} onClick={() => { setCart((items) => [...items, { ...cartDraft, id: nextCartId }]); setNextCartId((id) => id + 1); setCartDraft((draft) => ({ ...draft, configuration: '', quantity: 1, unitCost: '' })) }}>Add item</Button>
+                        <Button variant="contained" startIcon={<AddShoppingCartRounded />} disabled={!cartDraft.product || !cartDraft.configuration || !SERVICE_NOW_ASSET_ITEMS[cartDraft.product] || cartDraft.unitCost === '' || Number(cartDraft.unitCost) < 0} onClick={() => { setCart((items) => [...items, { ...cartDraft, id: nextCartId, serviceNowItemId: SERVICE_NOW_ASSET_ITEMS[cartDraft.product] }]); setNextCartId((id) => id + 1); setCartDraft((draft) => ({ ...draft, configuration: '', quantity: 1, unitCost: '' })) }}>Add item</Button>
                       </Box>
                       {cart.length > 0 && <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
                         {cart.map((item) => <Box key={item.id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, p: 1.5, bgcolor: '#fff', border: '1px solid #e2e8f0', borderRadius: 2 }}>

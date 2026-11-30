@@ -95,12 +95,12 @@ services:
       JAVA_TOOL_OPTIONS: "-Xmx192m -Xms64m -XX:+UseSerialGC"
       EUREKA_URL: http://service-registry:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
-      SERVICENOW_BASE_URL: https://dev426011.service-now.com
-      SERVICENOW_CLIENT_ID: 5b0d6b08b0d24302840bbd20ede26a3b
-      SERVICENOW_CLIENT_SECRET: "36u.k#,dClDmKH81&pgS+A9q6THSoW:`"
-      SERVICENOW_TOKEN_URI: https://dev426011.service-now.com/oauth_token.do
-      SERVICENOW_USERNAME: admin
-      SERVICENOW_PASSWORD: "^I$$p1JN3ufjA"
+      SERVICENOW_BASE_URL: ${SERVICENOW_BASE_URL:?Set SERVICENOW_BASE_URL in your local environment}
+      SERVICENOW_CLIENT_ID: ${SERVICENOW_CLIENT_ID:?Set SERVICENOW_CLIENT_ID in your local environment}
+      SERVICENOW_CLIENT_SECRET: ${SERVICENOW_CLIENT_SECRET:?Set SERVICENOW_CLIENT_SECRET in your local environment}
+      SERVICENOW_TOKEN_URI: ${SERVICENOW_TOKEN_URI:?Set SERVICENOW_TOKEN_URI in your local environment}
+      SERVICENOW_USERNAME: ${SERVICENOW_USERNAME:?Set SERVICENOW_USERNAME in your local environment}
+      SERVICENOW_PASSWORD: ${SERVICENOW_PASSWORD:?Set SERVICENOW_PASSWORD in your local environment}
     depends_on:
       service-registry:
         condition: service_started
@@ -211,6 +211,7 @@ services:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: northstar
+      SERVICENOW_INTEGRATION_URL: http://servicenow-integration:8089/integration
       RABBITMQ_PASSWORD: northstar
       EUREKA_URL: http://service-registry:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"

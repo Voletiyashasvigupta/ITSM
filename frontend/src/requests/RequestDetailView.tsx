@@ -62,8 +62,6 @@ export interface RequestDetailViewProps {
   onBack: () => void
   onSyncWithServiceNow?: () => Promise<void>
   onCancelRequest?: () => Promise<void>
-  canProcessWorkflow?: boolean
-  onAdvanceWorkflow?: (status: 'IN_PROGRESS' | 'COMPLETED') => Promise<void>
 }
 
 const STAGES = ['Submitted', 'Manager Approval', 'IT Review', 'Fulfillment', 'Closed']
@@ -74,13 +72,10 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
   onBack,
   onSyncWithServiceNow,
   onCancelRequest,
-  canProcessWorkflow = false,
-  onAdvanceWorkflow,
 }) => {
   const [syncing, setSyncing] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [actionMsg, setActionMsg] = useState('')
-  const [workflowBusy, setWorkflowBusy] = useState(false)
 
   const getActiveStep = (status: string) => {
     const s = status?.toUpperCase() || ''
@@ -96,12 +91,18 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
   const activeStep = getActiveStep(request.status)
   const isTerminated = ['REJECTED', 'CANCELLED'].includes(request.status?.toUpperCase() || '')
 
-  // Automatically sync with ServiceNow when viewing request details
+  // Sync on open and periodically so completed ServiceNow fulfillment tasks
+  // automatically move the request to Closed in this UI.
   React.useEffect(() => {
-    if (onSyncWithServiceNow && request.id) {
-      void onSyncWithServiceNow()
-    }
-  }, [request.id])
+    // A missing ServiceNow ID requires an explicit idempotent retry; opening
+    // the detail page must not create a remote record behind the user's back.
+    if (!onSyncWithServiceNow || !request.id || !request.servicenowReqNumber && !request.servicenowRitmNumber) return
+    void onSyncWithServiceNow().catch(() => {})
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void onSyncWithServiceNow().catch(() => {})
+    }, 30000)
+    return () => window.clearInterval(interval)
+  }, [request.id, request.servicenowReqNumber, request.servicenowRitmNumber])
 
   const handleSync = async () => {
     if (!onSyncWithServiceNow) return
@@ -109,8 +110,8 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
     try {
       await onSyncWithServiceNow()
       setActionMsg('Synchronized successfully with ServiceNow.')
-    } catch {
-      setActionMsg('Sync request completed.')
+    } catch (error) {
+      setActionMsg(error instanceof Error ? error.message : 'ServiceNow synchronization is still pending.')
     } finally {
       setSyncing(false)
     }
@@ -127,21 +128,6 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
       setActionMsg('Could not cancel request.')
     } finally {
       setCancelling(false)
-    }
-  }
-
-  const advanceWorkflow = async (status: 'IN_PROGRESS' | 'COMPLETED') => {
-    if (!onAdvanceWorkflow) return
-    setWorkflowBusy(true)
-    try {
-      await onAdvanceWorkflow(status)
-      setActionMsg(status === 'IN_PROGRESS'
-        ? 'IT review completed. The request is now assigned to the fulfillment team.'
-        : 'Fulfillment completed. The request is closed.')
-    } catch (error) {
-      setActionMsg(error instanceof Error ? error.message : 'The workflow could not advance.')
-    } finally {
-      setWorkflowBusy(false)
     }
   }
 
@@ -200,10 +186,10 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
               }
               sx={{ fontWeight: 700, fontSize: 12 }}
             />
-            {request.servicenowReqNumber && (
+            {(request.servicenowReqNumber || request.servicenowRitmNumber) && (
               <Chip
                 icon={<SyncRounded sx={{ fontSize: '14px !important' }} />}
-                label={`ServiceNow: ${request.servicenowReqNumber}`}
+                label={`ServiceNow: ${request.servicenowReqNumber || request.servicenowRitmNumber}`}
                 sx={{ bgcolor: '#ecfdf5', color: '#059669', fontWeight: 700, fontSize: 11 }}
               />
             )}
@@ -217,16 +203,6 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
         </Box>
 
         <Box sx={{ display: 'flex', gap: 1.5 }}>
-          {canProcessWorkflow && onAdvanceWorkflow && request.status === 'APPROVED' && (
-            <Button variant="contained" size="small" onClick={() => void advanceWorkflow('IN_PROGRESS')} disabled={workflowBusy}>
-              {workflowBusy ? 'Updating…' : 'Complete IT Review & Start Fulfillment'}
-            </Button>
-          )}
-          {canProcessWorkflow && onAdvanceWorkflow && request.status === 'IN_PROGRESS' && (
-            <Button variant="contained" color="success" size="small" onClick={() => void advanceWorkflow('COMPLETED')} disabled={workflowBusy}>
-              {workflowBusy ? 'Updating…' : 'Complete Fulfillment & Close'}
-            </Button>
-          )}
           {onSyncWithServiceNow && (
             <Button
               variant="outlined"
@@ -454,9 +430,9 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
               {request.status === 'PENDING_APPROVAL'
                 ? <>Waiting for <strong>{request.approverName || 'the assigned manager'}</strong> to review this request.</>
                 : request.status === 'APPROVED'
-                ? <>IT review is assigned to <strong>{request.variables?.workflowAssignment || 'Asset Management Team'}</strong>. After review, complete the IT Review action to route it to fulfillment.</>
+                ? <>Manager approval is complete. Automated IT Review is checking the submitted request details before routing it to fulfillment.</>
                 : request.status === 'IN_PROGRESS'
-                ? <>Fulfillment is assigned to <strong>{request.variables?.workflowAssignment || 'the fulfillment team'}</strong>. Mark it complete when the work is finished to close the request.</>
+                ? <>Fulfillment is assigned to <strong>{request.variables?.workflowAssignment || 'the fulfillment team'}</strong>. The request will close automatically after every linked ServiceNow fulfillment task is marked Closed Complete. This page checks for completion while open.</>
                 : request.status === 'COMPLETED' || request.status === 'FULFILLED'
                 ? <>All workflow stages are complete. This request is closed.</>
                 : <>Assigned approver: <strong>{request.approverName || 'Manager'}</strong>.</>}

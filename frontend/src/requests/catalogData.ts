@@ -196,9 +196,9 @@ export const ALL_17_SERVICES: CatalogServiceItem[] = [
     id: 'asset-purchase',
     name: 'Asset Purchase (Monitors & Peripherals)',
     category: 'Hardware & Workstation Equipment',
-    description: 'Request ergonomic peripherals, high-resolution monitors, webcams, and accessories.',
+    description: 'Order supported monitors and peripherals from the live ServiceNow hardware catalog.',
     longDescription:
-      'Procure hardware accessories for home office or corporate desk setups. Includes 27" and 32" 4K USB-C monitors, noise-canceling headsets, mechanical keyboards, ergonomic vertical mice, and 4K conference webcams.',
+      'Choose supported hardware catalog items, configure quantities, and submit a cart for the ServiceNow request workflow.',
     eligibility: 'All active employees needing peripheral upgrades or replacements.',
     sla: '2 - 4 Business Days',
     estimatedCost: 'Manager Cost Center Approval',
@@ -209,8 +209,8 @@ export const ALL_17_SERVICES: CatalogServiceItem[] = [
         label: 'Peripherals Category',
         type: 'select',
         required: true,
-        options: ['Dell UltraSharp 27" 4K USB-C Monitor', 'Jabra Evolve2 65 Noise-Canceling Headset', 'Logitech MX Master 3S + MX Mechanical Keyboard', 'Anker 4K B600 Video Bar / Webcam', 'Universal Thunderbolt 4 Docking Station'],
-        defaultValue: 'Dell UltraSharp 27" 4K USB-C Monitor',
+        options: ['Standard 24-inch Monitor', 'Standard 22-inch Monitor', 'Plantronics Wideband Headset', 'Wireless Keyboard and Mouse'],
+        defaultValue: 'Standard 24-inch Monitor',
       },
       {
         name: 'quantity',

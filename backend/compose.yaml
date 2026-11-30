@@ -126,6 +126,7 @@ services:
       JWT_SIGNING_SECRET: ${JWT_SIGNING_SECRET:?Set JWT_SIGNING_SECRET in backend/.env}
       JWT_ISSUER_URI: ${JWT_ISSUER_URI:-northstar-auth}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-northstar-portal}
+      SERVICENOW_INTEGRATION_URL: http://servicenow-integration:8089/integration
     depends_on:
       service-registry:
         condition: service_started

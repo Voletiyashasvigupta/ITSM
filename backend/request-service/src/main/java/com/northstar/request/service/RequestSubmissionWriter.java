@@ -76,7 +76,7 @@ public class RequestSubmissionWriter {
         boolean autoApproved = isAutoApprovedAssetPurchase(input);
         ServiceRequestEntity entity = new ServiceRequestEntity(
                 idempotencyKey, input.serviceName().trim(), input.description().trim(), requesterId, input.requestedForId().trim(), input.approverId().trim(), fieldsJson);
-        if (autoApproved) entity.setStatus(com.northstar.request.entity.RequestStatus.APPROVED);
+        if (autoApproved) entity.setStatus(com.northstar.request.entity.RequestStatus.IN_PROGRESS);
         Map<String, String> storedFields = new HashMap<>(input.fields() == null ? Map.of() : input.fields());
         if (storedFields.get("orgGroup") != null) {
             entity.setOrgGroup(storedFields.get("orgGroup"));
@@ -126,17 +126,19 @@ public class RequestSubmissionWriter {
             snPayload.put("requested_for", userForServiceNow);
             snPayload.put("opened_by", userForServiceNow);
 
-            String approverForServiceNow = storedFields.get("approverName");
-            if (approverForServiceNow == null || approverForServiceNow.isBlank()) {
-                approverForServiceNow = storedFields.get("approverEmail");
-            }
-            if (approverForServiceNow == null || approverForServiceNow.isBlank()) {
-                approverForServiceNow = input.approverId();
-            }
-            if (approverForServiceNow != null && !approverForServiceNow.isBlank()) {
-                snPayload.put("approver", approverForServiceNow);
-                if (storedFields.containsKey("approverName")) {
-                    snPayload.put("approver_name", storedFields.get("approverName"));
+            if (autoApproved) {
+                snPayload.put("skip_approval", true);
+            } else {
+                String approverForServiceNow = storedFields.get("approverEmail");
+                if (approverForServiceNow == null || approverForServiceNow.isBlank()) {
+                    approverForServiceNow = storedFields.get("approverName");
+                }
+                if (approverForServiceNow == null || approverForServiceNow.isBlank()) {
+                    approverForServiceNow = input.approverId();
+                }
+                if (approverForServiceNow != null && !approverForServiceNow.isBlank()) {
+                    snPayload.put("approver", approverForServiceNow);
+                    snPayload.put("approver_name", storedFields.getOrDefault("approverName", approverForServiceNow));
                 }
             }
 
@@ -191,21 +193,34 @@ public class RequestSubmissionWriter {
             } catch (Exception ignored) {}
         }
 
-        storedFields.put("workflowStage", autoApproved ? "IT_REVIEW" : "MANAGER_APPROVAL");
-        storedFields.put("workflowAssignment", autoApproved ? "Asset Management Team" : input.approverId().trim());
+        storedFields.put("workflowStage", autoApproved ? "FULFILLMENT" : "MANAGER_APPROVAL");
+        storedFields.put("workflowAssignment", autoApproved ? "Asset Support Team" : input.approverId().trim());
         try {
             entity.setFieldsJson(mapper.writeValueAsString(storedFields));
         } catch (JsonProcessingException ignored) {}
 
         entity = requests.saveAndFlush(entity);
+        if (autoApproved && entity.getExternalId() != null && !entity.getExternalId().isBlank()) {
+            Map<String, Object> workflowUpdate = new HashMap<>();
+            workflowUpdate.put("approval", "approved");
+            workflowUpdate.put("state", "2");
+            workflowUpdate.put("work_notes", "Auto-approved under the $1,000 policy; required-data IT Review passed automatically and fulfillment started with Asset Support Team.");
+            serviceNowClient.updateRequest(entity.getExternalId(), workflowUpdate);
+        }
         if (entity.getApproverId() != null && !entity.getApproverId().isBlank()) {
             approvals.save(autoApproved
                     ? new ApprovalEntity(entity.getId(), "SYSTEM_AUTO_APPROVAL", "APPROVED", "Auto-approved: estimated budget is under $1,000 USD.")
                     : new ApprovalEntity(entity.getId(), entity.getApproverId()));
         }
         history.save(new RequestHistoryEntity(entity.getId(), autoApproved ? "system" : requesterId,
-                autoApproved ? "AUTO_APPROVED" : "SUBMITTED", null, entity.getStatus().name(),
-                autoApproved ? "Estimated budget is under $1,000 USD; approved automatically and routed to IT Review." : null));
+                autoApproved ? "AUTO_APPROVED" : "SUBMITTED", null,
+                autoApproved ? com.northstar.request.entity.RequestStatus.APPROVED.name() : entity.getStatus().name(),
+                autoApproved ? "Estimated budget is under $1,000 USD; approved automatically." : null));
+        if (autoApproved) {
+            history.save(new RequestHistoryEntity(entity.getId(), "system", "IT_REVIEW_AUTO_COMPLETED",
+                    com.northstar.request.entity.RequestStatus.APPROVED.name(), entity.getStatus().name(),
+                    "Required request details are present; automatically routed to Asset Support Team for fulfillment."));
+        }
         if (outage) {
             history.save(new RequestHistoryEntity(entity.getId(), "system", "SERVICENOW_OUTAGE", null, entity.getStatus().name(),
                     "ServiceNow unreachable during submission (" + outageMessage + "). Record preserved locally and queued for background retry."));

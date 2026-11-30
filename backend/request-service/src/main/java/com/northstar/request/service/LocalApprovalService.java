@@ -168,19 +168,36 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
         stateMachine.require(from, target);
         a.decide(approve ? "APPROVED" : "REJECTED", comment == null ? null : comment.trim());
         r.setStatus(target);
-        updateWorkflowFields(r, approve ? "IT_REVIEW" : "REJECTED", approve ? "Asset Management Team" : null);
+        boolean itReviewCompleted = approve && hasRequiredReviewData(r);
+        String fulfillmentGroup = isAssetPurchase(r.getServiceName()) ? "Asset Support Team" : "Service Fulfillment";
+        if (itReviewCompleted) {
+            stateMachine.require(RequestStatus.APPROVED, RequestStatus.IN_PROGRESS);
+            r.setStatus(RequestStatus.IN_PROGRESS);
+            updateWorkflowFields(r, "FULFILLMENT", fulfillmentGroup);
+        } else {
+            updateWorkflowFields(r, approve ? "IT_REVIEW" : "REJECTED", approve ? "Asset Management Team" : null);
+        }
         String action = approve ? "MANAGER_APPROVED" : "MANAGER_REJECTED";
         String auditComment = approve
-                ? "Manager approved request; automatically routed to Asset Management Team for review."
+                ? (itReviewCompleted
+                    ? "Manager approval passed and required request data is present; IT Review completed automatically and fulfillment routed to " + fulfillmentGroup + "."
+                    : "Manager approved request; automated IT Review is waiting for required request data.")
                 : (comment == null ? null : comment.trim());
         history.save(new RequestHistoryEntity(r.getId(), actor, action, from.name(), target.name(), auditComment));
+        if (itReviewCompleted) {
+            history.save(new RequestHistoryEntity(r.getId(), "system", "IT_REVIEW_AUTO_COMPLETED", target.name(),
+                    RequestStatus.IN_PROGRESS.name(), "Required request details are complete; automatically routed to " + fulfillmentGroup + " for fulfillment."));
+        }
 
         if (r.getExternalId() != null && !r.getExternalId().isBlank()) {
             Map<String, Object> snUpdate = new HashMap<>();
             snUpdate.put("approval", approve ? "approved" : "rejected");
             if (!approve) snUpdate.put("state", "4");
+            if (itReviewCompleted) snUpdate.put("state", "2");
             snUpdate.put("work_notes", approve
-                    ? "Approved by " + actor + " in Service Hub; routed to Asset Management Team for review."
+                    ? (itReviewCompleted
+                        ? "Approved by " + actor + "; required-data IT Review passed automatically. Fulfillment started with " + fulfillmentGroup + "."
+                        : "Approved by " + actor + " in Service Hub; automated IT Review is waiting for complete request details.")
                     : "Rejected by " + actor + " in Service Hub" + (comment != null && !comment.isBlank() ? ": " + comment.trim() : ""));
             serviceNowClient.updateRequest(r.getExternalId(), snUpdate);
         }
@@ -201,6 +218,18 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
         try {
             request.setFieldsJson(mapper.writeValueAsString(fields));
         } catch (Exception ignored) {}
+    }
+
+    private static boolean hasRequiredReviewData(ServiceRequestEntity request) {
+        return request.getServiceName() != null && !request.getServiceName().isBlank()
+                && request.getDescription() != null && !request.getDescription().isBlank()
+                && request.getRequesterId() != null && !request.getRequesterId().isBlank()
+                && request.getRequestedForId() != null && !request.getRequestedForId().isBlank();
+    }
+
+    private static boolean isAssetPurchase(String serviceName) {
+        return serviceName != null && (serviceName.toLowerCase(java.util.Locale.ROOT).startsWith("asset purchase")
+                || "Purchase an asset".equalsIgnoreCase(serviceName));
     }
 
     private ApprovalResponse view(ApprovalEntity a) {

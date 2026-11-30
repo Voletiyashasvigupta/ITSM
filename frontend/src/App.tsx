@@ -70,7 +70,7 @@ import { RequestDetailView } from './requests/RequestDetailView'
 import type { CatalogServiceItem } from './requests/catalogData'
 
 /** Table view item representing an employee service request in the portal. */
-type Request = { id: string; backendId?: string; title: string; category: string; status: string; date: string; createdAt?: string; color: string; description?: string; requesterId?: string; requestedForId?: string; approverId?: string }
+type Request = { id: string; backendId?: string; serviceNowSysId?: string; serviceNowReqNumber?: string; serviceNowRitmNumber?: string; serviceNowNumber?: string; title: string; category: string; status: string; date: string; createdAt?: string; color: string; description?: string; requesterId?: string; requestedForId?: string; approverId?: string }
 
 /** Pending approval item displayed in the manager/approver queue. */
 type Approval = { id: string; requestId: string; requestNumber: string; title: string; employee: string; initials: string; requested: string; decision?: string }
@@ -539,10 +539,17 @@ export default function App() {
     'Request receipt': '/requests/receipt',
   }
   useEffect(() => {
-    const requestPath = location.pathname.match(/^\/requests\/([0-9a-f-]{36})$/i)
+    const requestPath = location.pathname.match(/^\/requests\/([0-9a-f-]{32,36})$/i)
     if (requestPath) {
       setActive('Request Detail'); setSelectedService(null)
-      if (requestDetail?.id !== requestPath[1]) void Promise.all([apiFetch(`/api/requests/${requestPath[1]}`),apiFetch(`/api/requests/${requestPath[1]}/history`)]).then(async ([detail,history])=>{if(detail.ok&&history.ok){setRequestDetail(await detail.json() as RequestDetail);setRequestHistory(await history.json() as RequestHistoryRow[])}})
+      if (requestDetail?.id !== requestPath[1]) {
+        if (/^[0-9a-f]{32}$/i.test(requestPath[1])) {
+          void loadServiceNowRequestDetail(requestPath[1]).then((detail) => { setRequestDetail(detail); setRequestHistory([]) })
+            .catch((cause) => setToast(cause instanceof Error ? cause.message : 'ServiceNow request details could not be loaded.'))
+        } else {
+          void Promise.all([apiFetch(`/api/requests/${requestPath[1]}`),apiFetch(`/api/requests/${requestPath[1]}/history`)]).then(async ([detail,history])=>{if(detail.ok&&history.ok){setRequestDetail(await detail.json() as RequestDetail);setRequestHistory(await history.json() as RequestHistoryRow[])}})
+        }
+      }
       return
     }
     const incidentPath = location.pathname.match(/^\/incidents\/([0-9a-f-]{32,36})$/i)
@@ -684,7 +691,9 @@ export default function App() {
             description: r.description || '',
             requesterId: r.requestedForId || r.requesterId || user?.username || 'Employee',
             serviceNowNumber: r.fields?.serviceNowNumber || r.fields?.serviceNowReqNumber || (r.requestNumber?.startsWith('REQ') ? r.requestNumber : undefined),
+                serviceNowReqNumber: r.fields?.serviceNowReqNumber || (r.requestNumber?.startsWith('REQ') ? r.requestNumber : undefined),
             serviceNowRitmNumber: r.fields?.serviceNowRitmNumber,
+                serviceNowSysId: r.externalId,
           })
         }
         if (mappedRequests.length > 0) {
@@ -717,9 +726,9 @@ export default function App() {
         const reqList = await snRequestsRes.json()
         if (Array.isArray(reqList) && reqList.length > 0) {
           for (const r of reqList) {
-            if (!mappedRequests.some((mr) => mr.id === r.number || mr.serviceNowNumber === r.number)) {
+            if (!mappedRequests.some((mr) => mr.id === r.number || mr.serviceNowNumber === r.number || mr.serviceNowSysId === r.sys_id)) {
               mappedRequests.push({
-                backendId: r.sys_id,
+                serviceNowSysId: r.sys_id,
                 id: r.number,
                 title: r.short_description || 'Service Catalog Request',
                 category: 'Service request',
@@ -729,6 +738,7 @@ export default function App() {
                 color: 'amber',
                 description: r.description || '',
                 requesterId: typeof r.requested_for === 'object' ? r.requested_for?.display_value : (r.requested_for || 'Employee'),
+                serviceNowRitmNumber: r.number,
               })
             }
           }
@@ -1508,8 +1518,15 @@ export default function App() {
    * sets the active view to 'Request Detail', and updates the browser route.
    */
   async function openRequest(request: Request) {
-    if (!request.backendId) return
+    if (!request.backendId && !request.serviceNowSysId) return
     try {
+      if (!request.backendId && request.serviceNowSysId) {
+        const detail = await loadServiceNowRequestDetail(request.serviceNowSysId)
+        setRequestDetail(detail)
+        setRequestHistory([])
+        setSelectedService(null); setActive('Request Detail'); navigate(`/requests/${request.serviceNowSysId}`)
+        return
+      }
       void apiFetch(`/api/requests/${request.backendId}/sync`, { method: 'POST' })
         .then(async (res) => {
           if (res.ok) {
@@ -1523,6 +1540,35 @@ export default function App() {
       setRequestHistory(await historyResponse.json() as RequestHistoryRow[])
       setSelectedService(null); setActive('Request Detail'); navigate(`/requests/${request.backendId}`)
     } catch (cause) { setToast(cause instanceof Error ? cause.message : 'Request details could not be loaded.'); window.setTimeout(() => setToast(''),5000) }
+  }
+
+  async function loadServiceNowRequestDetail(sysId: string): Promise<RequestDetail> {
+    const response = await apiFetch(`/api/integration/requests/${sysId}`)
+    if (!response.ok) throw new Error(`ServiceNow request details could not be loaded (${response.status}).`)
+    const raw = await response.json() as Record<string, any>
+    const value = (field: any) => typeof field === 'object' && field !== null ? field.display_value || field.value || '' : field || ''
+    const stage = String(value(raw.stage) || '').toLowerCase().replaceAll(' ', '_')
+    const state = String(value(raw.state) || '')
+    const status = /cancel|reject/.test(stage) ? 'CANCELLED'
+      : stage.includes('complete') || state === '3' ? 'COMPLETED'
+      : stage.includes('approval') || value(raw.approval) === 'requested' ? 'PENDING_APPROVAL'
+      : stage.includes('fulfillment') || state === '2' ? 'IN_PROGRESS' : 'SUBMITTED'
+    const requestedFor = value(raw.requested_for)
+    return {
+      id: value(raw.sys_id) || sysId,
+      requestNumber: value(raw.number) || sysId,
+      serviceName: value(raw.short_description) || 'Service Catalog Request',
+      description: value(raw.description),
+      requesterId: requestedFor,
+      requestedForId: requestedFor,
+      approverId: null,
+      status,
+      externalId: value(raw.sys_id) || sysId,
+      externalSystem: 'servicenow',
+      fields: { serviceNowRitmNumber: value(raw.number), workflowStage: stage, serviceNowStage: value(raw.stage) },
+      createdAt: value(raw.sys_created_on) || new Date().toISOString(),
+      updatedAt: value(raw.sys_updated_on) || value(raw.sys_created_on) || new Date().toISOString(),
+    }
   }
 
   /**
@@ -1544,7 +1590,8 @@ export default function App() {
       const raw = await response.json() as any
       const value = (field: any) => typeof field === 'object' && field !== null ? field.display_value || field.value || '' : field || ''
       const priority = value(raw.priority)
-      const state = value(raw.state)
+      const rawState = String(value(raw.state))
+      const state = ({ '1': 'New', '2': 'In Progress', '3': 'On Hold', '6': 'Resolved', '7': 'Closed', '8': 'Canceled' } as Record<string, string>)[rawState] || rawState
       const caller = value(raw.caller_id) || 'System Administrator'
       return { incident: {
         id: value(raw.sys_id) || id, incidentNumber: value(raw.number), title: value(raw.short_description) || value(raw.description) || 'Incident',
@@ -1870,8 +1917,8 @@ export default function App() {
               approverName: approvers.find((candidate) => candidate.id === requestDetail.approverId)?.fullName,
               createdAt: requestDetail.createdAt,
               variables: requestDetail.fields || {},
-              servicenowReqNumber: requestDetail.externalId || (requestDetail as any).servicenowReqNumber,
-              servicenowRitmNumber: (requestDetail as any).servicenowRitmNumber,
+              servicenowReqNumber: requestDetail.fields?.serviceNowReqNumber || (requestDetail as any).servicenowReqNumber,
+              servicenowRitmNumber: requestDetail.fields?.serviceNowRitmNumber || (requestDetail as any).servicenowRitmNumber,
               servicenowSyncStatus: (requestDetail as any).syncStatus || (requestDetail.externalId ? 'SYNCHRONIZED' : 'IN_PROGRESS'),
             }}
             timeline={requestHistory.map((h) => ({
@@ -1882,15 +1929,27 @@ export default function App() {
             }))}
             onBack={() => { setActive('Requests'); setRequestDetail(null) }}
             onSyncWithServiceNow={async () => {
-              const res = await apiFetch(`/api/requests/${requestDetail.id}/sync`, { method: 'POST' })
-              if (res.ok) {
-                const updated = await res.json() as RequestDetail
-                setRequestDetail(updated)
-                setToast('Synchronized successfully with ServiceNow.')
+              if (/^[0-9a-f]{32}$/i.test(requestDetail.id)) {
+                const refreshed = await loadServiceNowRequestDetail(requestDetail.id)
+                setRequestDetail(refreshed)
                 void loadWorkspace()
+                return
               }
+              const missingExternalLink = !requestDetail.externalId || requestDetail.externalSystem?.toLowerCase() !== 'servicenow'
+              const endpoint = missingExternalLink ? 'retry' : 'sync'
+              const res = await apiFetch(`/api/requests/${requestDetail.id}/${endpoint}`, { method: 'POST' })
+              if (!res.ok) {
+                const error = await res.json().catch(() => ({}))
+                throw new Error(error.message || `ServiceNow ${endpoint} failed (${res.status})`)
+              }
+              const updated = await res.json() as RequestDetail
+              setRequestDetail(updated)
+              const hasExternalLink = Boolean(updated.externalId && updated.externalSystem?.toLowerCase() === 'servicenow')
+              if (!hasExternalLink) throw new Error('ServiceNow has not confirmed this request yet. The local request is preserved and can be retried.')
+              setToast('Synchronized successfully with ServiceNow.')
+              void loadWorkspace()
             }}
-            onCancelRequest={async () => {
+            onCancelRequest={/^[0-9a-f]{32}$/i.test(requestDetail.id) ? undefined : async () => {
               const res = await apiFetch(`/api/requests/${requestDetail.id}/cancel`, { method: 'POST' })
               if (res.ok) {
                 const updated = await res.json() as RequestDetail
@@ -1898,22 +1957,6 @@ export default function App() {
                 setToast('Request cancelled.')
                 void loadWorkspace()
               }
-            }}
-            canProcessWorkflow={user?.role === 'MANAGER' || user?.role === 'MANAGER_ADMIN'}
-            onAdvanceWorkflow={async (status) => {
-              const res = await apiFetch(`/api/requests/${requestDetail.id}/status`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ status }),
-              })
-              if (!res.ok) {
-                const error = await res.json().catch(() => ({})) as { detail?: string; message?: string }
-                throw new Error(error.detail || error.message || `Workflow update failed (${res.status})`)
-              }
-              setRequestDetail(await res.json() as RequestDetail)
-              const historyRes = await apiFetch(`/api/requests/${requestDetail.id}/history`)
-              if (historyRes.ok) setRequestHistory(await historyRes.json() as RequestHistoryRow[])
-              void loadWorkspace()
             }}
           />
         ) : active === 'Service Details' && selectedCatalogItem ? (
@@ -1957,6 +2000,9 @@ export default function App() {
               requesterName: user?.fullName,
               requestedForName: user?.id === r.requestedForId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === r.requestedForId)?.fullName || user?.fullName,
               department: user?.department || undefined,
+              servicenowReqNumber: r.serviceNowReqNumber || (r.serviceNowNumber?.startsWith('REQ') ? r.serviceNowNumber : undefined),
+              servicenowRitmNumber: r.serviceNowRitmNumber,
+              serviceNowSysId: r.serviceNowSysId,
             }))}
             loading={workspaceLoading}
             error={workspaceError || null}
@@ -3857,33 +3903,23 @@ export function ServiceRequestForm({ service, dynamicForm, values, setValues, ap
   const { user, apiFetch } = useAuth()
   const [copied, setCopied] = useState(false)
   const currentReqNumber = values.requestNumber || 'REQ0010010'
+  const assignedManager = user?.managerId && user.managerId !== user.id && user.managerName
+    ? { id: user.managerId, fullName: user.managerName }
+    : undefined
+  const eligibleApprover = assignedManager
+  const defaultApprover = eligibleApprover ?? { id: 'ADMIN_TRIAGE', fullName: 'Administrator Queue' }
 
   useEffect(() => {
-    if (!values.approverId) {
-      if (user?.managerId) {
-        setValues({
-          ...values,
-          approverId: user.managerId,
-          approverName: user.managerName || 'Assigned Personal Manager',
-          orgGroup: user.orgGroup || 'GENERAL',
-        })
-      } else if (approvers.length > 0) {
-        setValues({
-          ...values,
-          approverId: approvers[0].id,
-          approverName: approvers[0].fullName,
-          orgGroup: user?.orgGroup || 'GENERAL',
-        })
-      } else {
-        setValues({
-          ...values,
-          approverId: 'ADMIN_TRIAGE',
-          approverName: 'Administrator Queue',
-          orgGroup: user?.orgGroup || 'GENERAL',
-        })
-      }
+    const approverIsRequester = values.approverId === user?.id
+    if (!values.approverId || approverIsRequester) {
+      setValues({
+        ...values,
+        approverId: defaultApprover.id,
+        approverName: defaultApprover.fullName,
+        orgGroup: user?.orgGroup || 'GENERAL',
+      })
     }
-  }, [user, approvers])
+  }, [user, approvers, values.approverId, defaultApprover.id, defaultApprover.fullName, setValues])
 
   useEffect(() => {
     if (!values.requestNumber) {
@@ -4108,11 +4144,11 @@ export function ServiceRequestForm({ service, dynamicForm, values, setValues, ap
               <span className="sn-required">* </span>Approval Route
             </Typography>
             <Box className="sn-field-input-wrap">
-              {user?.managerId && user?.managerName ? (
+              {assignedManager ? (
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                     <Typography sx={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>
-                      {user.managerName}
+                      {assignedManager.fullName}
                     </Typography>
                     <Chip
                       size="small"
@@ -4123,14 +4159,14 @@ export function ServiceRequestForm({ service, dynamicForm, values, setValues, ap
                     />
                   </Box>
                   <Typography sx={{ fontSize: 11, color: '#64748b' }}>
-                    Approval automatically routes to your designated reporting manager ({user.orgGroup || 'General'}).
+                    Approval automatically routes to your designated reporting manager ({user?.orgGroup || 'General'}).
                   </Typography>
                 </Box>
               ) : (
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
                   <TextField
                     size="small"
-                    value={values.approverName || (approvers.length > 0 ? approvers[0].fullName : 'Administrator Queue')}
+                    value={values.approverName || defaultApprover.fullName}
                     slotProps={{ input: { readOnly: true } }}
                     sx={{ '& .MuiInputBase-root': { bgcolor: '#f8fafc' } }}
                   />

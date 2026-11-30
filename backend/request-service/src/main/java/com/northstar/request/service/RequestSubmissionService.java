@@ -74,6 +74,19 @@ public class RequestSubmissionService {
         if (resolvedApproverId == null || resolvedApproverId.isBlank() || "auto".equalsIgnoreCase(resolvedApproverId.trim())) {
             resolvedApproverId = authClient.getPersonalManagerId(requestedForId);
         }
+        // Never send an approval to the requester or the person the request is for.
+        // A self-approval selection can occur when an administrator is the only
+        // configured approver in a local instance.
+        if (resolvedApproverId != null
+                && (resolvedApproverId.trim().equalsIgnoreCase(requesterId)
+                    || resolvedApproverId.trim().equalsIgnoreCase(requestedForId))) {
+            resolvedApproverId = authClient.getPersonalManagerId(requestedForId);
+        }
+        if (resolvedApproverId != null
+                && (resolvedApproverId.trim().equalsIgnoreCase(requesterId)
+                    || resolvedApproverId.trim().equalsIgnoreCase(requestedForId))) {
+            resolvedApproverId = null;
+        }
         if (resolvedApproverId == null || resolvedApproverId.isBlank()) {
             // Safe fallback when employee has no personal manager assigned
             resolvedApproverId = "ADMIN_TRIAGE";
@@ -85,8 +98,6 @@ public class RequestSubmissionService {
         if ((resolvedFields.get("reason") == null || resolvedFields.get("reason").isBlank())) {
             if (resolvedFields.get("justification") != null && !resolvedFields.get("justification").isBlank()) {
                 resolvedFields.put("reason", resolvedFields.get("justification").trim());
-            } else if (input.description() != null && !input.description().isBlank()) {
-                resolvedFields.put("reason", input.description().trim());
             }
         }
 

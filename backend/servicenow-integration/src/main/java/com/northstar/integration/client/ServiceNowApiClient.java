@@ -1,6 +1,8 @@
 package com.northstar.integration.client;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.northstar.integration.config.ServiceNowProperties;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -49,6 +51,8 @@ public class ServiceNowApiClient {
     private final RestClient restClient;
     private final ServiceNowProperties properties;
     private final CircuitBreakerFactory<?, ?> circuitBreakers;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final Object catalogCartLock = new Object();
     private volatile Token cachedToken;
     private volatile Instant tokenExpiresAt = Instant.EPOCH;
 
@@ -328,6 +332,30 @@ public class ServiceNowApiClient {
      * Resolves a user's 32-character ServiceNow sys_id from a sys_id, username, or corporate email.
      * Never silently defaults to System Administrator; throws BAD_REQUEST if unresolvable.
      */
+    private String resolveApproverSysId(String identifier) {
+        if (identifier == null || identifier.isBlank()) return null;
+        String value = identifier.trim();
+        if (value.length() == 32 && value.matches("^[0-9a-fA-F]{32}$")) {
+            try {
+                Map<String, Object> user = getRecord("sys_user", value);
+                if (user != null && user.get("sys_id") != null) return String.valueOf(user.get("sys_id"));
+            } catch (Exception ignored) {}
+        }
+        for (String field : List.of("user_name", "email", "name", "employee_number")) {
+            List<Map<String, Object>> matches = queryRecords("sys_user", field + "=" + value, 1);
+            if (!matches.isEmpty() && matches.get(0).get("sys_id") != null) {
+                return String.valueOf(matches.get(0).get("sys_id"));
+            }
+        }
+        if (value.contains("@")) {
+            List<Map<String, Object>> matches = queryRecords("sys_user", "user_name=" + value.substring(0, value.indexOf('@')), 1);
+            if (!matches.isEmpty() && matches.get(0).get("sys_id") != null) {
+                return String.valueOf(matches.get(0).get("sys_id"));
+            }
+        }
+        return null;
+    }
+
     public String resolveUserSysId(String identifier) {
         if (identifier == null || identifier.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Requester identity (requested_for) is required");
@@ -365,12 +393,7 @@ public class ServiceNowApiClient {
         if (!byEmp.isEmpty() && byEmp.get(0).get("sys_id") != null) {
             return String.valueOf(byEmp.get(0).get("sys_id"));
         }
-        // 6. Safe fallback for unmapped local identifiers: resolve to active ServiceNow admin user
-        List<Map<String, Object>> byAdmin = queryRecords("sys_user", "user_name=admin", 1);
-        if (!byAdmin.isEmpty() && byAdmin.get(0).get("sys_id") != null) {
-            log.info("Resolved unmapped user identifier '{}' to ServiceNow admin sys_id: {}", trimmed, byAdmin.get(0).get("sys_id"));
-            return String.valueOf(byAdmin.get(0).get("sys_id"));
-        }
+        // Never attach a request to the administrator when the requester identity is unknown.
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "Could not resolve ServiceNow user sys_id for identifier: " + identifier);
     }
@@ -479,13 +502,7 @@ public class ServiceNowApiClient {
         return identity;
     }
 
-    /**
-     * Submits a full catalog request workflow:
-     * 1. Checks correlation_id to prevent duplicate creation on retry.
-     * 2. Creates a ServiceNow parent catalog request (sc_request) with REQ number.
-     * 3. Creates a ServiceNow catalog request item (sc_req_item) with RITM number linked to the parent request.
-     * 4. Maps submitted answers to catalog variables in sc_item_option and links via sc_item_option_mtom.
-     */
+    /** Submits a catalog order through ServiceNow's Service Catalog API so catalog flows execute. */
     public Map<String, Object> createRequest(Map<String, Object> payload) {
         String correlationId = payload.get("correlation_id") != null ? String.valueOf(payload.get("correlation_id")).trim() : null;
         if (correlationId != null && !correlationId.isBlank()) {
@@ -499,149 +516,162 @@ public class ServiceNowApiClient {
                 if (existingRitm != null) {
                     combined.put("ritm_number", existingRitm.get("number"));
                     combined.put("ritm_sys_id", existingRitm.get("sys_id"));
+                    if (Boolean.parseBoolean(String.valueOf(payload.getOrDefault("skip_approval", false)))) {
+                        autoApproveCatalogItem(String.valueOf(existingRitm.get("sys_id")), String.valueOf(existingReq.get("sys_id")));
+                    }
                 }
                 return combined;
             }
         }
 
-        Map<String, Object> combined = new HashMap<>();
-        String reqSysId = null;
-        String reqNumber = null;
+        Map<String, Object> requestVariables = payload.get("variables") instanceof Map<?, ?> map
+                ? (Map<String, Object>) map : Collections.emptyMap();
+        List<Map<String, Object>> cartItems = parseCatalogCart(requestVariables.get("cartItems"));
+        // Service Catalog API requires a real catalog item; never silently substitute an unrelated item.
+        Object rawCatItem = payload.get("cat_item");
+        if ((rawCatItem == null || String.valueOf(rawCatItem).isBlank()) && !cartItems.isEmpty())
+            rawCatItem = cartItems.get(0).get("serviceNowItemId");
+        String catItemSysId = rawCatItem == null ? null : String.valueOf(rawCatItem).trim();
+        if (catItemSysId == null || !catItemSysId.matches("[0-9a-fA-F]{32}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "A valid ServiceNow catalog item is required to submit this request");
+        }
 
         // Resolve requested_for to a valid ServiceNow sys_user sys_id (never silently fallback to admin)
         Object rawReqFor = payload.get("requested_for");
         String reqFor = resolveUserSysId(rawReqFor != null ? String.valueOf(rawReqFor) : null);
+        Object rawQuantity = payload.get("quantity");
+        int quantity = 1;
+        try { if (rawQuantity != null) quantity = Integer.parseInt(String.valueOf(rawQuantity)); }
+        catch (NumberFormatException ex) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid catalog quantity"); }
+        if (quantity < 1 || quantity > 50) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Catalog quantity must be between 1 and 50");
 
-        // Resolve opened_by (defaults to requested_for or explicit opened_by)
-        String openedBy = payload.get("opened_by") != null
-                ? resolveUserSysId(String.valueOf(payload.get("opened_by")))
-                : reqFor;
+        if (cartItems.isEmpty()) {
+            cartItems = List.of(Map.of("serviceNowItemId", catItemSysId, "quantity", quantity, "variables", requestVariables));
+        }
 
-        // Step 1: Create parent sc_request
-        try {
-            Map<String, Object> reqPayload = new HashMap<>();
-            reqPayload.put("short_description", payload.getOrDefault("short_description", "Service Catalog Request"));
-            reqPayload.put("description", payload.getOrDefault("description", ""));
-            reqPayload.put("special_instructions", payload.getOrDefault("special_instructions", ""));
-            reqPayload.put("requested_for", reqFor);
-            reqPayload.put("opened_by", openedBy);
-            if (correlationId != null) {
-                reqPayload.put("correlation_id", correlationId);
+        synchronized (catalogCartLock) {
+            String authHeader = buildAuthorizationHeader();
+            Map<String, Object> currentCart = restClient.get()
+                    .uri(properties.baseUrl() + "/api/sn_sc/servicecatalog/cart")
+                    .headers(headers -> headers.set("Authorization", authHeader))
+                    .retrieve().body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            Object resultObject = currentCart == null ? null : currentCart.get("result");
+            if (resultObject instanceof Map<?, ?> cart && cart.get("items") instanceof List<?> items && !items.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "The ServiceNow integration user's cart is not empty; clear its existing items before submitting this order");
             }
-            Map<String, Object> reqResult = createRecord("sc_request", reqPayload);
-            if (reqResult != null) {
-                reqSysId = reqResult.get("sys_id") != null ? String.valueOf(reqResult.get("sys_id")) : null;
-                reqNumber = reqResult.get("number") != null ? String.valueOf(reqResult.get("number")) : null;
-                combined.put("request_number", reqNumber);
-                combined.put("request_sys_id", reqSysId);
-            }
-        } catch (Exception ex) {
-            log.warn("Failed to create parent sc_request, proceeding with sc_req_item creation: {}", ex.getMessage());
-        }
 
-        // Step 2: Create sc_req_item linked to parent sc_request
-        Map<String, Object> ritmPayload = new HashMap<>(payload);
-        if (reqSysId != null) {
-            ritmPayload.put("request", reqSysId);
-        }
-        ritmPayload.put("requested_for", reqFor);
-        ritmPayload.put("opened_by", openedBy);
-        if (correlationId != null) {
-            ritmPayload.put("correlation_id", correlationId);
-        }
+            String cartId = null;
+            try {
+                for (Map<String, Object> item : cartItems) {
+                    Object rawItemId = item.get("serviceNowItemId");
+                    String itemId = rawItemId == null ? null : String.valueOf(rawItemId).trim();
+                    if (itemId == null || !itemId.matches("[0-9a-fA-F]{32}")) {
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Every cart item must map to an active ServiceNow catalog item");
+                    }
+                    int itemQuantity = 1;
+                    try { itemQuantity = Integer.parseInt(String.valueOf(item.getOrDefault("quantity", 1))); }
+                    catch (NumberFormatException ex) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid cart item quantity"); }
+                    if (itemQuantity < 1 || itemQuantity > 50) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cart item quantity must be between 1 and 50");
 
-        // Ensure cat_item is set to a valid ServiceNow sc_cat_item sys_id so Item and Workflow attach
-        Object rawCatItem = payload.get("cat_item");
-        String catItemSysId = null;
-        if (rawCatItem != null) {
-            String val = String.valueOf(rawCatItem).trim();
-            if (val.length() == 32 && val.matches("[0-9a-fA-F]+")) {
-                catItemSysId = val;
-            }
-        }
-        if (catItemSysId == null) {
-            // Default to Standard Laptop / Hardware Asset catalog item in ServiceNow (has active workflow)
-            catItemSysId = "04b7e94b4f7b4200086eeed18110c7fd";
-        }
-        ritmPayload.put("cat_item", catItemSysId);
+                    Map<String, Object> addBody = new HashMap<>();
+                    addBody.put("sysparm_quantity", itemQuantity);
+                    addBody.put("sysparm_requested_for", reqFor);
+                    if (item.get("variables") instanceof Map<?, ?> vars) addBody.put("variables", vars);
+                    Map<String, Object> addResponse = restClient.post()
+                            .uri(properties.baseUrl() + "/api/sn_sc/servicecatalog/items/" + itemId + "/add_to_cart")
+                            .headers(headers -> headers.set("Authorization", authHeader))
+                            .contentType(MediaType.APPLICATION_JSON).body(addBody).retrieve()
+                            .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+                    if (addResponse != null && addResponse.get("result") instanceof Map<?, ?> added && added.get("cart_id") != null)
+                        cartId = String.valueOf(added.get("cart_id"));
+                }
 
-        Map<String, Object> ritmResult = createRecord("sc_req_item", ritmPayload);
-        combined.putAll(ritmResult);
+                Map<String, Object> orderResponse = restClient.post()
+                        .uri(properties.baseUrl() + "/api/sn_sc/servicecatalog/cart/submit_order")
+                        .headers(headers -> headers.set("Authorization", authHeader))
+                        .contentType(MediaType.APPLICATION_JSON).retrieve()
+                        .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+                if (orderResponse == null || !(orderResponse.get("result") instanceof Map<?, ?> order)) {
+                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "ServiceNow catalog checkout returned an invalid response");
+                }
 
-        String ritmNumber = ritmResult.get("number") != null ? String.valueOf(ritmResult.get("number")) : null;
-        String ritmSysId = ritmResult.get("sys_id") != null ? String.valueOf(ritmResult.get("sys_id")) : null;
-        combined.put("ritm_number", ritmNumber);
-        combined.put("ritm_sys_id", ritmSysId);
-        if (reqNumber != null) {
-            combined.put("request_number", reqNumber);
-            combined.put("number", reqNumber); // Primary reference is the REQ number
-        } else {
-            combined.put("number", ritmNumber);
-        }
-        if (ritmSysId != null) {
-            combined.put("sys_id", ritmSysId);
-        }
-
-        // Step 3: Create sc_item_option and sc_item_option_mtom for submitted catalog variables
-        Object varsObj = payload.get("variables");
-        if (varsObj instanceof Map<?, ?> vars && ritmSysId != null) {
-            for (Map.Entry<?, ?> entry : vars.entrySet()) {
-                if (entry.getValue() != null && !String.valueOf(entry.getValue()).isBlank()) {
-                    try {
-                        Map<String, Object> opt = new HashMap<>();
-                        opt.put("value", String.valueOf(entry.getValue()).trim());
-                        Map<String, Object> optResult = createRecord("sc_item_option", opt);
-                        if (optResult != null && optResult.get("sys_id") != null) {
-                            String optSysId = String.valueOf(optResult.get("sys_id"));
-                            Map<String, Object> mtom = new HashMap<>();
-                            mtom.put("request_item", ritmSysId);
-                            mtom.put("sc_item_option", optSysId);
-                            createRecord("sc_item_option_mtom", mtom);
-                        }
-                    } catch (Exception ex) {
-                        log.debug("Skipping sc_item_option creation for key {}: {}", entry.getKey(), ex.getMessage());
+                Map<String, Object> combined = new HashMap<>();
+                String requestId = order.get("request_id") == null ? null : String.valueOf(order.get("request_id"));
+                Object rawRequestNumber = order.get("request_number") == null ? order.get("number") : order.get("request_number");
+                String requestNumber = rawRequestNumber == null ? "" : String.valueOf(rawRequestNumber);
+                combined.put("request_sys_id", requestId);
+                combined.put("request_number", requestNumber);
+                combined.put("number", requestNumber);
+                combined.put("sys_id", requestId);
+                List<Map<String, Object>> ritms = requestId == null ? List.of()
+                        : queryRecords("sc_req_item", "request=" + requestId + "^ORDERBYsys_created_on", 50);
+                if (Boolean.parseBoolean(String.valueOf(payload.getOrDefault("skip_approval", false)))) {
+                    for (Map<String, Object> ritm : ritms) {
+                        if (ritm.get("sys_id") != null) autoApproveCatalogItem(String.valueOf(ritm.get("sys_id")), requestId);
                     }
                 }
+                if (!ritms.isEmpty()) {
+                    Map<String, Object> first = ritms.get(0);
+                    combined.put("ritm_sys_id", first.get("sys_id"));
+                    combined.put("ritm_number", first.get("number"));
+                    combined.put("sys_id", first.get("sys_id"));
+                }
+                if (requestId != null && correlationId != null && !correlationId.isBlank()) {
+                    updateRecord("sc_request", requestId, Map.of("correlation_id", correlationId));
+                }
+                return combined;
+            } catch (RuntimeException failure) {
+                if (cartId != null) {
+                    try { restClient.delete().uri(properties.baseUrl() + "/api/sn_sc/servicecatalog/cart/" + cartId + "/empty")
+                            .headers(headers -> headers.set("Authorization", authHeader)).retrieve().toBodilessEntity(); }
+                    catch (RuntimeException cleanupFailure) { log.warn("Could not empty incomplete ServiceNow cart {}", cartId); }
+                }
+                throw failure;
             }
         }
+    }
 
-        // Step 4: Create sysapproval_approver records in ServiceNow for the designated manager approver
-        Object rawApprover = payload.get("approver");
-        if (rawApprover == null || String.valueOf(rawApprover).isBlank()) {
-            rawApprover = payload.get("approver_name");
+    private List<Map<String, Object>> parseCatalogCart(Object rawCart) {
+        if (rawCart instanceof List<?> list) return (List<Map<String, Object>>) list;
+        if (rawCart instanceof String json && !json.isBlank()) {
+            try { return objectMapper.readValue(json, new TypeReference<List<Map<String, Object>>>() {}); }
+            catch (Exception ex) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid cart item data"); }
         }
-        if (rawApprover == null || String.valueOf(rawApprover).isBlank()) {
-            rawApprover = "Sarah Jenkins";
-        }
-        try {
-            String approverSysId = resolveUserSysId(String.valueOf(rawApprover));
-            if (approverSysId != null) {
-                if (reqSysId != null) {
-                    Map<String, Object> reqApproval = new HashMap<>();
-                    reqApproval.put("sysapproval", reqSysId);
-                    reqApproval.put("document_id", reqSysId);
-                    reqApproval.put("source_table", "sc_request");
-                    reqApproval.put("approver", approverSysId);
-                    reqApproval.put("state", "requested");
-                    createRecord("sysapproval_approver", reqApproval);
-                    log.info("Created sysapproval_approver on sc_request {} for approver {}", reqSysId, approverSysId);
-                }
-                if (ritmSysId != null) {
-                    Map<String, Object> ritmApproval = new HashMap<>();
-                    ritmApproval.put("sysapproval", ritmSysId);
-                    ritmApproval.put("document_id", ritmSysId);
-                    ritmApproval.put("source_table", "sc_req_item");
-                    ritmApproval.put("approver", approverSysId);
-                    ritmApproval.put("state", "requested");
-                    createRecord("sysapproval_approver", ritmApproval);
-                    log.info("Created sysapproval_approver on sc_req_item {} for approver {}", ritmSysId, approverSysId);
-                }
+        return new ArrayList<>();
+    }
+
+    private void autoApproveCatalogItem(String ritmSysId, String requestSysId) {
+        // The portal's <$1,000 policy is an explicit automatic approval rule. Resolve any
+        // approval rows created by the attached flow so its Wait for Approval action can continue.
+        List<Map<String, Object>> approvals = List.of();
+        for (int attempt = 0; attempt < 12; attempt++) {
+            approvals = queryRecords("sysapproval_approver", "sysapproval=" + ritmSysId + "^source_table=sc_req_item", 20);
+            if (!approvals.isEmpty()) break;
+            try { Thread.sleep(250L); }
+            catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                log.warn("Interrupted while waiting for catalog approval rows on {}", ritmSysId);
+                break;
             }
-        } catch (Exception ex) {
-            log.warn("Failed to create sysapproval_approver records in ServiceNow: {}", ex.getMessage());
         }
-
-        return combined;
+        for (Map<String, Object> approval : approvals) {
+            Object approvalId = approval.get("sys_id");
+            if (approvalId == null || "approved".equalsIgnoreCase(String.valueOf(approval.get("state")))) continue;
+            updateRecord("sysapproval_approver", String.valueOf(approvalId), Map.of(
+                    "state", "approved",
+                    "comments", "Auto-approved under the Northstar catalog policy for requests below $1,000."));
+        }
+        updateRecord("sc_req_item", ritmSysId, Map.of("approval", "approved"));
+        if (requestSysId != null && !requestSysId.isBlank()) {
+            updateRecord("sc_request", requestSysId, Map.of("approval", "approved"));
+        }
+        if (approvals.isEmpty()) {
+            log.warn("No ServiceNow approval row appeared for auto-approved catalog item {}; updated request approval fields", ritmSysId);
+        } else {
+            log.info("Auto-approved ServiceNow catalog item {} through its active approval record", ritmSysId);
+        }
     }
 
     /**
