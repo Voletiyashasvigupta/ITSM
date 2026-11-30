@@ -13,10 +13,10 @@ import org.springframework.web.server.ResponseStatusException;
  * <p><b>Purpose:</b> Enforces business transition rules:
  * <ul>
  *   <li>DRAFT -> SUBMITTED, CANCELLED</li>
- *   <li>SUBMITTED -> PENDING_APPROVAL, APPROVED, REJECTED, IN_PROGRESS, COMPLETED, FULFILLED, CANCELLED, SYNC_FAILED</li>
+ *   <li>SUBMITTED -> PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED, SYNC_FAILED</li>
  *   <li>PENDING_APPROVAL -> APPROVED, REJECTED, CANCELLED, SYNC_FAILED</li>
- *   <li>APPROVED -> IN_PROGRESS, CANCELLED, FULFILLED, SYNC_FAILED</li>
- *   <li>IN_PROGRESS -> COMPLETED, FULFILLED, SYNC_FAILED</li>
+ *   <li>APPROVED -> IN_PROGRESS, CANCELLED, SYNC_FAILED</li>
+ *   <li>IN_PROGRESS -> COMPLETED, FULFILLED, CANCELLED, SYNC_FAILED</li>
  *   <li>SYNC_FAILED -> SUBMITTED, PENDING_APPROVAL, APPROVED, REJECTED, CANCELLED</li>
  * </ul>
  *
@@ -28,10 +28,11 @@ public class RequestStateMachine {
 
     private static final Map<RequestStatus, Set<RequestStatus>> ALLOWED = Map.of(
         RequestStatus.DRAFT, Set.of(RequestStatus.SUBMITTED, RequestStatus.CANCELLED),
-        RequestStatus.SUBMITTED, Set.of(RequestStatus.PENDING_APPROVAL, RequestStatus.APPROVED, RequestStatus.REJECTED, RequestStatus.IN_PROGRESS, RequestStatus.COMPLETED, RequestStatus.FULFILLED, RequestStatus.CANCELLED, RequestStatus.SYNC_FAILED),
+        RequestStatus.SUBMITTED, Set.of(RequestStatus.PENDING_APPROVAL, RequestStatus.APPROVED, RequestStatus.REJECTED, RequestStatus.CANCELLED, RequestStatus.SYNC_FAILED),
         RequestStatus.PENDING_APPROVAL, Set.of(RequestStatus.APPROVED, RequestStatus.REJECTED, RequestStatus.CANCELLED, RequestStatus.SYNC_FAILED),
-        RequestStatus.APPROVED, Set.of(RequestStatus.IN_PROGRESS, RequestStatus.CANCELLED, RequestStatus.FULFILLED, RequestStatus.SYNC_FAILED),
-        RequestStatus.IN_PROGRESS, Set.of(RequestStatus.COMPLETED, RequestStatus.FULFILLED, RequestStatus.SYNC_FAILED),
+        RequestStatus.APPROVED, Set.of(RequestStatus.IN_PROGRESS, RequestStatus.CANCELLED, RequestStatus.SYNC_FAILED),
+        RequestStatus.IN_PROGRESS, Set.of(RequestStatus.COMPLETED, RequestStatus.FULFILLED, RequestStatus.CANCELLED, RequestStatus.SYNC_FAILED),
+        RequestStatus.COMPLETED, Set.of(RequestStatus.FULFILLED),
         RequestStatus.SYNC_FAILED, Set.of(RequestStatus.SUBMITTED, RequestStatus.PENDING_APPROVAL, RequestStatus.APPROVED, RequestStatus.REJECTED, RequestStatus.CANCELLED));
 
     /**

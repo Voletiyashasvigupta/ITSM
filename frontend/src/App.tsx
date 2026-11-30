@@ -50,10 +50,6 @@ import SyncRounded from '@mui/icons-material/SyncRounded'
 import ShoppingCartRounded from '@mui/icons-material/ShoppingCartRounded'
 import TimelineRounded from '@mui/icons-material/TimelineRounded'
 import CheckRounded from '@mui/icons-material/CheckRounded'
-import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded'
-import ErrorOutlineRounded from '@mui/icons-material/ErrorOutlineRounded'
-import HourglassEmptyRounded from '@mui/icons-material/HourglassEmptyRounded'
-import DoneAllRounded from '@mui/icons-material/DoneAllRounded'
 import AnalyticsRounded from '@mui/icons-material/AnalyticsRounded'
 import SharedAdminDashboard from './admin/SharedAdminDashboard'
 import AuthScreen from './auth/AuthScreen'
@@ -125,6 +121,8 @@ type IncidentRecord = {
   priority: string
   assignedTo?: string
   assignmentGroup?: string | null
+  parentIncidentId?: string | null
+  parentIncidentNumber?: string | null
   syncStatus?: string | null
   syncError?: string | null
   shortDescription?: string
@@ -377,8 +375,6 @@ export default function App() {
   const [approvers, setApprovers] = useState<Approver[]>([])
   const [approversLoading, setApproversLoading] = useState(false)
   const [receipt, setReceipt] = useState<RequestReceiptData | null>(null)
-  const [notificationsAnchor, setNotificationsAnchor] = useState<HTMLElement | null>(null)
-  const [profileAnchor, setProfileAnchor] = useState<HTMLElement | null>(null)
   const [readNotifIds, setReadNotifIds] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('itsm_read_notifications')
@@ -387,7 +383,6 @@ export default function App() {
       return []
     }
   })
-  const [notifFilter, setNotifFilter] = useState<'all' | 'requests' | 'incidents' | 'approvals'>('all')
 
   const notificationsList = useMemo(() => {
     const list: Array<{
@@ -496,7 +491,6 @@ export default function App() {
         localStorage.setItem('itsm_read_notifications', JSON.stringify(updated))
       } catch {}
     }
-    setNotificationsAnchor(null)
 
     if (notif.type === 'request') {
       void openRequest(notif.rawRecord)
@@ -507,15 +501,6 @@ export default function App() {
     }
   }
 
-  function formatRelativeTime(timestamp: number) {
-    if (!timestamp || isNaN(timestamp)) return 'Recent'
-    const diff = Math.floor((Date.now() - timestamp) / 1000)
-    if (diff < 45) return 'Just now'
-    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
-    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
-    if (diff < 604800) return `${Math.floor(diff / 86400)}d ago`
-    return new Date(timestamp).toLocaleDateString()
-  }
   const [impersonationOpen, setImpersonationOpen] = useState(false)
   const [impersonationUsers, setImpersonationUsers] = useState<PortalUser[]>([])
   const [impersonationUserId, setImpersonationUserId] = useState('')
@@ -560,10 +545,10 @@ export default function App() {
       if (requestDetail?.id !== requestPath[1]) void Promise.all([apiFetch(`/api/requests/${requestPath[1]}`),apiFetch(`/api/requests/${requestPath[1]}/history`)]).then(async ([detail,history])=>{if(detail.ok&&history.ok){setRequestDetail(await detail.json() as RequestDetail);setRequestHistory(await history.json() as RequestHistoryRow[])}})
       return
     }
-    const incidentPath = location.pathname.match(/^\/incidents\/([0-9a-f-]{36})$/i)
+    const incidentPath = location.pathname.match(/^\/incidents\/([0-9a-f-]{32,36})$/i)
     if (incidentPath) {
       setActive('Incident Detail'); setSelectedService(null)
-      if (incidentDetail?.incident.id !== incidentPath[1]) void apiFetch(`/api/incidents/${incidentPath[1]}`).then(async (response)=>{if(response.ok)setIncidentDetail(await response.json() as IncidentDetailRecord)})
+      if (incidentDetail?.incident.id !== incidentPath[1]) void loadIncidentDetail(incidentPath[1]).then(setIncidentDetail).catch((cause) => setToast(cause instanceof Error ? cause.message : 'Incident details could not be loaded.'))
       return
     }
     const page = routeToPage[location.pathname]
@@ -1074,7 +1059,7 @@ export default function App() {
           status,
           date,
           createdAt: result.createdAt,
-          color: 'amber',
+          color: status === 'APPROVED' ? 'green' : 'amber',
           description: payload.justification,
           requesterId: user?.id,
           requestedForId: user?.id,
@@ -1164,8 +1149,10 @@ export default function App() {
       const date = dateValue.toLocaleDateString()
       const requestNumber = result.requestNumber || requestFields.requestNumber || `NSR-${dateValue.toISOString().slice(0, 10).replace(/-/g, '')}-${(result.id || crypto.randomUUID()).replace(/-/g, '').slice(0, 8).toUpperCase()}`
       const status = result.status.replaceAll('_', ' ')
-      setRequests((current) => [{ id: requestNumber, backendId: result.id, title: service, category: 'New request', status, date, color: 'amber', description: details.replace(/\n/g, ' · '), requesterId: user?.id, requestedForId: user?.id, approverId: requestFields.approverId }, ...current])
-      setReceipt({ number: requestNumber, service, status, approver: approverName, createdAt: dateValue.toLocaleString(), details: [...detailItems, { label: 'Approver', value: approverName }] })
+      const autoApproved = status === 'APPROVED'
+      const receiptApprover = autoApproved ? 'Auto-approved by policy' : approverName
+      setRequests((current) => [{ id: requestNumber, backendId: result.id, title: service, category: 'New request', status, date, color: autoApproved ? 'green' : 'amber', description: details.replace(/\n/g, ' · '), requesterId: user?.id, requestedForId: user?.id, approverId: requestFields.approverId }, ...current])
+      setReceipt({ number: requestNumber, service, status, approver: receiptApprover, createdAt: dateValue.toLocaleString(), details: [...detailItems, { label: autoApproved ? 'Approval' : 'Approver', value: receiptApprover }] })
       setSelectedService(null)
       setDynamicFormDef(null)
       setRequestFields({})
@@ -1279,6 +1266,22 @@ export default function App() {
       if (workNotesList.length > 0) {
         fullDescription += `\n\n[Internal Work Notes: ${workNotesList.map((w) => `${w.author} (${w.time}): ${w.note}`).join(' | ')}]`
       }
+      const isMajorIncident = incidentForm.priority?.startsWith('1')
+      const categoryKey = (incidentForm.category || '').toLowerCase()
+      const routedGroupId = isMajorIncident ? '12a586cd0bb23200ecfd818393673a30'
+        : categoryKey === 'network' ? '653a23ce2fbc17107528118a6fa4e3b0'
+        : categoryKey === 'database' ? 'a23a63ce2fbc17107528118a6fa4e34a'
+        : categoryKey === 'hardware' ? '4a3a63ce2fbc17107528118a6fa4e326'
+        : '12a586cd0bb23200ecfd818393673a30'
+      const normalizedSummary = incidentForm.shortDescription.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ')
+      const duplicate = normalizedSummary.length >= 12 ? incidentRows.find((candidate) => {
+        const candidateSummary = (candidate.shortDescription || candidate.title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ')
+        const created = new Date(candidate.createdAt).getTime()
+        const state = (candidate.state || candidate.status || '').toLowerCase()
+        return candidate.category?.toLowerCase() === categoryKey && candidateSummary === normalizedSummary
+          && created > Date.now() - 72 * 60 * 60 * 1000
+          && !/(resolved|closed|cancel)/.test(state)
+      }) : undefined
       const payload = {
         ...incidentForm,
         title: incidentForm.shortDescription || 'Incident',
@@ -1297,7 +1300,9 @@ export default function App() {
           impact: incidentForm.impact || '3 - Low',
           urgency: incidentForm.urgency || '3 - Low',
           priority: incidentForm.priority?.includes('1') ? '1' : incidentForm.priority?.includes('2') ? '2' : '3',
-          assignment_group: (incidentForm as any).assignmentGroup || '12a586cd0bb23200ecfd818393673a30',
+          assignment_group: routedGroupId,
+          ...(duplicate?.externalId || duplicate?.id ? { parent: duplicate.externalId || duplicate.id } : {}),
+          ...(isMajorIncident ? { work_notes: '[AUTO-ESCALATION] P1 major incident detected. Routed to Incident Management for immediate response.' } : {}),
         }),
       }).catch(() => null)
 
@@ -1526,17 +1531,37 @@ export default function App() {
    */
   async function openIncident(id: string) {
     try {
-      void apiFetch(`/api/incidents/${id}/sync`, { method: 'POST' })
-        .then(async (res) => {
-          if (res.ok) {
-            const synced = await res.json() as IncidentDetailRecord
-            setIncidentDetail(synced)
-          }
-        }).catch(() => {})
-      const response = await apiFetch(`/api/incidents/${id}`)
-      if (!response.ok) throw new Error('Incident details could not be loaded.')
-      setIncidentDetail(await response.json() as IncidentDetailRecord); setActive('Incident Detail'); navigate(`/incidents/${id}`)
+      const detail = await loadIncidentDetail(id)
+      setIncidentDetail(detail); setActive('Incident Detail'); navigate(`/incidents/${id}`)
     } catch (cause) { setToast(cause instanceof Error ? cause.message : 'Incident details could not be loaded.'); window.setTimeout(() => setToast(''),5000) }
+  }
+
+  async function loadIncidentDetail(id: string): Promise<IncidentDetailRecord> {
+    const isServiceNowId = /^[0-9a-f]{32}$/i.test(id)
+    if (isServiceNowId) {
+      const response = await apiFetch(`/api/integration/incidents/${id}`)
+      if (!response.ok) throw new Error('Incident details could not be loaded.')
+      const raw = await response.json() as any
+      const value = (field: any) => typeof field === 'object' && field !== null ? field.display_value || field.value || '' : field || ''
+      const priority = value(raw.priority)
+      const state = value(raw.state)
+      const caller = value(raw.caller_id) || 'System Administrator'
+      return { incident: {
+        id: value(raw.sys_id) || id, incidentNumber: value(raw.number), title: value(raw.short_description) || value(raw.description) || 'Incident',
+        shortDescription: value(raw.short_description), description: value(raw.description), status: state, state,
+        reporterId: caller, caller, category: value(raw.category), subcategory: value(raw.subcategory), service: value(raw.business_service),
+        serviceOffering: value(raw.service_offering), channel: value(raw.contact_type), impact: value(raw.impact), urgency: value(raw.urgency),
+        parentIncidentId: value(raw.parent), parentIncidentNumber: value(raw.parent),
+        priority: priority ? `${priority} - ${({ '1': 'Critical', '2': 'High', '3': 'Moderate', '4': 'Low' } as Record<string, string>)[String(priority)] || 'Low'}` : '',
+        assignmentGroup: value(raw.assignment_group), assignedTo: value(raw.assigned_to), createdAt: value(raw.sys_created_on) || new Date().toISOString(),
+        updatedAt: value(raw.sys_updated_on) || new Date().toISOString(),
+      } as IncidentRecord, comments: [] }
+    }
+    const response = await apiFetch(`/api/incidents/${id}`)
+    if (!response.ok) throw new Error('Incident details could not be loaded.')
+    const detail = await response.json() as IncidentDetailRecord
+    void apiFetch(`/api/incidents/${id}/sync`, { method: 'POST' }).catch(() => {})
+    return detail
   }
 
   /**
@@ -1564,17 +1589,19 @@ export default function App() {
       user={user}
       active={active}
       setActive={(page: string) => {
-        if (page === 'Incidents') { setSelectedService(null); setRequestFields({}); setActive('Incidents') }
-        else if (page === 'Service Catalog') { setSelectedService(null); setRequestFields({}); setActive('Service catalog') }
-        else if (page === 'Requests') { setSelectedService(null); setRequestFields({}); setActive('Requests') }
-        else if (page === 'Changes') { setSelectedService(null); setRequestFields({}); setActive('Changes') }
-        else if (page === 'Problems') { setSelectedService(null); setRequestFields({}); setActive('Problems') }
-        else if (page === 'ServiceNow Sync') { setSelectedService(null); setRequestFields({}); setActive('ServiceNow Sync') }
-        else if (page === 'Dashboard') { setSelectedService(null); setRequestFields({}); setActive(isManagerAdmin ? 'Admin dashboard' : 'Dashboard') }
+        if (page === 'Incidents') { setSelectedService(null); setRequestFields({}); setActive('Incidents'); navigate('/incidents') }
+        else if (page === 'Service Catalog') { setSelectedService(null); setRequestFields({}); setActive('Service catalog'); navigate('/services') }
+        else if (page === 'Requests') { setSelectedService(null); setRequestFields({}); setActive('Requests'); navigate(isManagerAdmin ? '/manage/requests' : '/requests') }
+        else if (page === 'Approvals') { setSelectedService(null); setRequestFields({}); setActive('Approvals'); navigate('/approvals') }
+        else if (page === 'Changes') { setSelectedService(null); setRequestFields({}); setActive('Changes'); navigate(isManagerAdmin ? '/manage/changes' : '/changes') }
+        else if (page === 'Problems') { setSelectedService(null); setRequestFields({}); setActive('Problems'); navigate(isManagerAdmin ? '/manage/problems' : '/problems') }
+        else if (page === 'ServiceNow Sync') { setSelectedService(null); setRequestFields({}); setActive('ServiceNow Sync'); navigate('/servicenow') }
+        else if (page === 'Dashboard') { setSelectedService(null); setRequestFields({}); setActive(isManagerAdmin ? 'Admin dashboard' : 'Dashboard'); navigate('/') }
         else { setSelectedService(null); setRequestFields({}); setActive(page) }
       }}
       incidentsList={incidentRows}
       requestsList={requests}
+      approvalsList={approvals}
       changesList={changesList}
       problemsList={problems}
       openIncidentsCount={incidentRows.filter((i) => !['RESOLVED','CLOSED'].includes(i.status)).length}
@@ -1587,222 +1614,48 @@ export default function App() {
       onOpenIncident={openIncident}
       onOpenRequest={openRequest}
       onNewIncident={handleNewIncident}
-      onNewRequest={() => setActive('Service catalog')}
+      onNewRequest={() => { setActive('Service catalog'); navigate('/services') }}
       onNewChange={handleNewChange}
       onNewProblem={handleNewProblem}
       onSubmitRequest={handleNewRequest}
-      onSelectService={(service: string) => { setSelectedService(service); setActive('Service catalog'); }}
+      onApprove={(id) => void decideApproval(id, true)}
+      onReject={(id) => void decideApproval(id, false)}
+      onSelectService={(service: string) => { setSelectedService(service); setActive('Service catalog') }}
       unreadCount={unreadCount}
-      onNotificationClick={(event: React.MouseEvent<HTMLElement>) => setNotificationsAnchor(event.currentTarget)}
-      onProfileClick={(event: React.MouseEvent<HTMLElement>) => setProfileAnchor(event.currentTarget)}
       onRefresh={loadWorkspace}
       setToast={setToast}
       onLogout={logout}
+      onBack={() => {
+        if (window.history.length > 1) {
+          window.history.back()
+        } else {
+          setActive(isManagerAdmin ? 'Admin dashboard' : 'Dashboard')
+          navigate('/')
+        }
+      }}
+      notificationsList={notificationsList}
+      readNotifIds={readNotifIds}
+      onNotificationItemClick={handleNotificationClick}
+      onMarkAllNotificationsRead={markAllNotificationsRead}
+      onTestAsUser={() => { setImpersonationUserId(''); setImpersonationOpen(true) }}
+      onAccountSettings={() => { setSelectedService(null); setRequestFields({}); setActive('Settings'); navigate('/settings') }}
+      isImpersonating={isImpersonating}
+      impersonationOpen={impersonationOpen}
+      impersonationUsers={impersonationUsers}
+      impersonationUserId={impersonationUserId}
+      impersonationBusy={impersonationBusy}
+      onCloseImpersonation={() => setImpersonationOpen(false)}
+      onSelectImpersonationUserId={(id) => setImpersonationUserId(id)}
+      onStartImpersonation={() => {
+        setImpersonationBusy(true)
+        void impersonate(impersonationUserId)
+          .then(() => { setImpersonationOpen(false); setActive('Overview') })
+          .catch((cause) => setToast(cause instanceof Error ? cause.message : 'Could not start user testing.'))
+          .finally(() => setImpersonationBusy(false))
+      }}
+      onStopImpersonating={() => { stopImpersonating(); setActive('Overview') }}
     >
-          <Menu
-            anchorEl={notificationsAnchor}
-            open={Boolean(notificationsAnchor)}
-            onClose={() => setNotificationsAnchor(null)}
-            transformOrigin={{ horizontal: 'right', vertical: 'top' }}
-            anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
-            slotProps={{
-              paper: {
-                sx: {
-                  width: { xs: 320, sm: 410 },
-                  maxWidth: '96vw',
-                  maxHeight: 520,
-                  borderRadius: 2.5,
-                  boxShadow: '0 16px 36px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.08)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  overflow: 'hidden',
-                  p: 0,
-                },
-              },
-            }}
-          >
-            <Box sx={{ p: 2, pb: 1.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #f1f5f9' }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <Typography sx={{ fontWeight: 800, fontSize: 15, color: '#0f172a' }}>
-                  Notifications
-                </Typography>
-                {unreadCount > 0 ? (
-                  <Chip label={`${unreadCount} new`} size="small" color="primary" sx={{ height: 20, fontSize: 11, fontWeight: 700 }} />
-                ) : (
-                  <Chip label="All caught up" size="small" sx={{ height: 20, fontSize: 10, fontWeight: 600, bgcolor: '#f1f5f9' }} />
-                )}
-              </Box>
-
-              {unreadCount > 0 && (
-                <Button
-                  size="small"
-                  startIcon={<DoneAllRounded sx={{ fontSize: 15 }} />}
-                  onClick={markAllNotificationsRead}
-                  sx={{ textTransform: 'none', fontSize: 11, fontWeight: 600, p: 0.5, minWidth: 'auto', color: '#0284c7' }}
-                >
-                  Mark all read
-                </Button>
-              )}
-            </Box>
-
-            <Box sx={{ px: 2, py: 1, bgcolor: '#f8fafc', display: 'flex', gap: 0.75, borderBottom: '1px solid #f1f5f9', overflowX: 'auto' }}>
-              {(['all', 'requests', 'incidents', 'approvals'] as const).map((tab) => {
-                const count = tab === 'all'
-                  ? notificationsList.length
-                  : notificationsList.filter((n) => n.type === (tab === 'approvals' ? 'approval' : tab === 'requests' ? 'request' : 'incident')).length
-                if (tab === 'approvals' && count === 0 && !isManagerAdmin) return null
-                return (
-                  <Chip
-                    key={tab}
-                    size="small"
-                    clickable
-                    label={`${tab.charAt(0).toUpperCase() + tab.slice(1)} (${count})`}
-                    variant={notifFilter === tab ? 'filled' : 'outlined'}
-                    color={notifFilter === tab ? 'primary' : 'default'}
-                    onClick={() => setNotifFilter(tab)}
-                    sx={{
-                      fontSize: 11,
-                      fontWeight: notifFilter === tab ? 700 : 500,
-                      height: 24,
-                      bgcolor: notifFilter === tab ? '#0284c7' : '#ffffff',
-                    }}
-                  />
-                )
-              })}
-            </Box>
-
-            <Box sx={{ overflowY: 'auto', flex: 1, maxHeight: 360 }}>
-              {(() => {
-                const filtered = notifFilter === 'all'
-                  ? notificationsList
-                  : notificationsList.filter((n) => n.type === (notifFilter === 'approvals' ? 'approval' : notifFilter === 'requests' ? 'request' : 'incident'))
-
-                if (filtered.length === 0) {
-                  return (
-                    <Box sx={{ p: 4, textAlign: 'center' }}>
-                      <CheckCircleOutlineRounded sx={{ fontSize: 38, color: '#10b981', mb: 1, opacity: 0.8 }} />
-                      <Typography sx={{ fontWeight: 700, fontSize: 13, color: '#1e293b' }}>
-                        No notifications in this view
-                      </Typography>
-                      <Typography sx={{ fontSize: 11, color: '#64748b', mt: 0.5 }}>
-                        Ticket updates and approval events will appear here in real-time.
-                      </Typography>
-                    </Box>
-                  )
-                }
-
-                return filtered.map((notif) => {
-                  const isRead = readNotifIds.includes(notif.id)
-                  const statusUpper = notif.status.toUpperCase()
-
-                  let statusColor: 'success' | 'error' | 'warning' | 'info' | 'default' = 'info'
-                  let StatusIcon = HelpOutlineRounded
-                  let borderColor = '#94a3b8'
-
-                  if (statusUpper.includes('APPROV') || statusUpper.includes('RESOLV') || statusUpper.includes('CLOSE') || statusUpper.includes('COMPLETE')) {
-                    statusColor = 'success'
-                    StatusIcon = CheckCircleOutlineRounded
-                    borderColor = '#10b981'
-                  } else if (statusUpper.includes('REJECT') || statusUpper.includes('CANCEL')) {
-                    statusColor = 'error'
-                    StatusIcon = ErrorOutlineRounded
-                    borderColor = '#ef4444'
-                  } else if (statusUpper.includes('PEND') || statusUpper.includes('FAIL') || statusUpper.includes('WAIT')) {
-                    statusColor = 'warning'
-                    StatusIcon = HourglassEmptyRounded
-                    borderColor = '#f59e0b'
-                  } else {
-                    statusColor = 'info'
-                    StatusIcon = SupportAgentRounded
-                    borderColor = '#0284c7'
-                  }
-
-                  return (
-                    <Box
-                      key={notif.id}
-                      onClick={() => handleNotificationClick(notif)}
-                      sx={{
-                        p: 1.5,
-                        px: 2,
-                        cursor: 'pointer',
-                        bgcolor: isRead ? '#ffffff' : '#f0f9ff',
-                        borderLeft: `3px solid ${borderColor}`,
-                        borderBottom: '1px solid #f1f5f9',
-                        transition: 'all 0.15s ease',
-                        '&:hover': {
-                          bgcolor: isRead ? '#f8fafc' : '#e0f2fe',
-                        },
-                      }}
-                    >
-                      <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 1 }}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                          <StatusIcon sx={{ fontSize: 15, color: borderColor }} />
-                          <Typography sx={{ fontSize: 10, fontWeight: 800, color: borderColor, letterSpacing: 0.5 }}>
-                            {notif.type.toUpperCase()}
-                          </Typography>
-                          <Typography sx={{ fontSize: 10, color: '#94a3b8' }}>·</Typography>
-                          <Typography sx={{ fontSize: 10, color: '#64748b', fontWeight: 600 }}>
-                            {notif.ticketNumber}
-                          </Typography>
-                        </Box>
-
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                          <Typography sx={{ fontSize: 10, color: '#64748b', whiteSpace: 'nowrap' }}>
-                            {formatRelativeTime(notif.timestamp)}
-                          </Typography>
-                          {!isRead && (
-                            <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: '#0284c7' }} />
-                          )}
-                        </Box>
-                      </Box>
-
-                      <Typography sx={{ fontWeight: isRead ? 600 : 700, fontSize: 12.5, color: '#0f172a', mt: 0.5, lineHeight: 1.35 }}>
-                        {notif.title}
-                      </Typography>
-
-                      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mt: 1 }}>
-                        <Chip
-                          label={notif.status}
-                          size="small"
-                          color={statusColor}
-                          variant="outlined"
-                          sx={{ height: 19, fontSize: 9.5, fontWeight: 700, px: 0.25 }}
-                        />
-                        <Typography sx={{ fontSize: 11, color: '#0284c7', fontWeight: 600 }}>
-                          View details →
-                        </Typography>
-                      </Box>
-                    </Box>
-                  )
-                })
-              })()}
-            </Box>
-
-            <Box sx={{ p: 1.25, px: 2, bgcolor: '#f8fafc', borderTop: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Button
-                size="small"
-                onClick={() => { setNotificationsAnchor(null); setActive('Requests') }}
-                sx={{ textTransform: 'none', fontSize: 11, fontWeight: 600, color: '#475569', p: 0 }}
-              >
-                All requests
-              </Button>
-              <Button
-                size="small"
-                onClick={() => { setNotificationsAnchor(null); setActive('Incidents') }}
-                sx={{ textTransform: 'none', fontSize: 11, fontWeight: 600, color: '#475569', p: 0 }}
-              >
-                All incidents
-              </Button>
-            </Box>
-          </Menu>
-          <Menu anchorEl={profileAnchor} open={Boolean(profileAnchor)} onClose={() => setProfileAnchor(null)}><Box sx={{ px: 2, py: 1.25 }}><Typography sx={{ fontWeight: 700, fontSize: 13 }}>{user.fullName}</Typography><Typography color="text.secondary" sx={{ fontSize: 11 }}>@{user.username || user.email.split('@')[0]} · {user.employeeId || 'EMP-ADMIN'} · {user.email}</Typography><Typography color="text.secondary" sx={{ fontSize: 10, mt: .5 }}>{user.role === 'MANAGER_ADMIN' ? 'Manager + Administrator' : user.role === 'MANAGER' ? 'Manager (Hierarchy)' : 'Employee'}{user.orgGroup ? ` · ${user.orgGroup.replaceAll('_', ' ')}` : ''}{user.managerName ? ` · Reports to ${user.managerName}` : ''}</Typography></Box><Divider />{isManagerAdmin && !isImpersonating && <MenuItem onClick={() => { setProfileAnchor(null); setImpersonationUserId(''); setImpersonationOpen(true) }}>Test as user</MenuItem>}<MenuItem onClick={() => { setProfileAnchor(null); setSelectedService(null); setRequestFields({}); setActive('Settings') }}>Account settings</MenuItem><MenuItem onClick={() => { setProfileAnchor(null); logout() }}>Sign out</MenuItem></Menu>
       <Box className="livento-page-body">
-        {isImpersonating && <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => { stopImpersonating(); setActive('Overview') }}>Stop testing</Button>}>Testing as <strong>{user.fullName}</strong> ({user.email}). Actions you take will be saved to this user’s account.</Alert>}
-        <Dialog open={impersonationOpen} onClose={() => !impersonationBusy && setImpersonationOpen(false)} fullWidth maxWidth="sm">
-          <DialogTitle>Test as a user</DialogTitle>
-          <DialogContent><Typography color="text.secondary" sx={{ mb: 2 }}>Choose an active account with assigned portal access. This uses that user’s permissions and saves any actions to their account.</Typography><FormControl fullWidth><InputLabel id="impersonation-user-label">User account</InputLabel><Select labelId="impersonation-user-label" label="User account" value={impersonationUserId} onChange={(event) => setImpersonationUserId(event.target.value)}>{impersonationUsers.map((candidate) => <MenuItem key={candidate.id} value={candidate.id}>{candidate.fullName} (@{candidate.username || candidate.email.split('@')[0]}) · {candidate.email} ({candidate.role === 'MANAGER_ADMIN' ? 'Manager + Administrator' : 'Employee'})</MenuItem>)}</Select></FormControl>{impersonationUsers.length === 0 && <Typography color="text.secondary" sx={{ mt: 1 }}>No other active accounts with assigned access are available.</Typography>}</DialogContent>
-          <DialogActions><Button disabled={impersonationBusy} onClick={() => setImpersonationOpen(false)}>Cancel</Button><Button variant="contained" disabled={impersonationBusy || !impersonationUserId} onClick={() => { setImpersonationBusy(true); void impersonate(impersonationUserId).then(() => { setImpersonationOpen(false); setActive('Overview') }).catch((cause) => setToast(cause instanceof Error ? cause.message : 'Could not start user testing.')).finally(() => setImpersonationBusy(false)) }}>{impersonationBusy ? 'Starting…' : 'Start testing'}</Button></DialogActions>
-        </Dialog>
         {active !== 'Admin dashboard' && (!isManagerAdmin || (active !== 'Overview' && active !== 'Dashboard')) && (
           <Box className="page-heading">
             <Box>
@@ -1915,6 +1768,41 @@ export default function App() {
               {incidentDetail.incident.description || 'No detailed description provided.'}
             </Typography>
 
+            {incidentDetail.incident.priority?.startsWith('1') && (
+              <Alert severity="error" sx={{ mt: 2 }}>
+                Major incident escalation is active. This P1 incident is routed to Incident Management for immediate response.
+              </Alert>
+            )}
+
+            {incidentDetail.incident.parentIncidentId && (
+              <Alert severity="info" sx={{ mt: 2 }}>
+                Linked to parent incident {incidentDetail.incident.parentIncidentNumber || incidentDetail.incident.parentIncidentId} as a duplicate.
+              </Alert>
+            )}
+
+            {(() => {
+              const terms = `${incidentDetail.incident.category} ${incidentDetail.incident.subcategory || ''} ${incidentDetail.incident.shortDescription || ''} ${incidentDetail.incident.description || ''}`
+                .toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 3)
+              const suggestions = knowledgeBaseArticles.map((article) => {
+                const searchable = `${article.title} ${article.category} ${article.summary} ${article.tags.join(' ')}`.toLowerCase()
+                const score = terms.reduce((total, term) => total + (searchable.includes(term) ? 1 : 0), 0)
+                return { article, score }
+              }).filter((item) => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 3)
+              return suggestions.length > 0 ? (
+                <Box sx={{ mt: 3 }}>
+                  <Typography variant="h6">Suggested knowledge articles</Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>Matched from the incident category and description.</Typography>
+                  <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+                    {suggestions.map(({ article }) => (
+                      <Button key={article.id} variant="outlined" onClick={() => setSelectedArticle(article)} sx={{ textTransform: 'none', justifyContent: 'flex-start' }}>
+                        {article.title}
+                      </Button>
+                    ))}
+                  </Box>
+                </Box>
+              ) : null
+            })()}
+
             {isManagerAdmin && (
               <Box sx={{ mt: 2, display: 'flex', alignItems: 'center', gap: 2 }}>
                 <FormControl sx={{ minWidth: 220 }} size="small">
@@ -2010,6 +1898,22 @@ export default function App() {
                 setToast('Request cancelled.')
                 void loadWorkspace()
               }
+            }}
+            canProcessWorkflow={user?.role === 'MANAGER' || user?.role === 'MANAGER_ADMIN'}
+            onAdvanceWorkflow={async (status) => {
+              const res = await apiFetch(`/api/requests/${requestDetail.id}/status`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status }),
+              })
+              if (!res.ok) {
+                const error = await res.json().catch(() => ({})) as { detail?: string; message?: string }
+                throw new Error(error.detail || error.message || `Workflow update failed (${res.status})`)
+              }
+              setRequestDetail(await res.json() as RequestDetail)
+              const historyRes = await apiFetch(`/api/requests/${requestDetail.id}/history`)
+              if (historyRes.ok) setRequestHistory(await historyRes.json() as RequestHistoryRow[])
+              void loadWorkspace()
             }}
           />
         ) : active === 'Service Details' && selectedCatalogItem ? (
@@ -3949,7 +3853,7 @@ export function ApprovalQueue({ approvals, onApprove, onReject }: { approvals: A
  * - Dynamically injects conditional fields (e.g. access targets, device specifications).
  * - Enforces required field validation before enabling the 'Submit' button.
  */
-export function ServiceRequestForm({ service, dynamicForm, values, setValues, approvers, approversLoading, busy, onCancel, onSubmit }: { service: string; dynamicForm?: { intro: string; fields: RequestField[] } | null; values: Record<string, string>; setValues: (values: Record<string, string>) => void; approvers: Approver[]; approversLoading: boolean; busy: boolean; onCancel: () => void; onSubmit: () => void }) {
+export function ServiceRequestForm({ service, dynamicForm, values, setValues, approvers, approversLoading: _approversLoading, busy, onCancel, onSubmit }: { service: string; dynamicForm?: { intro: string; fields: RequestField[] } | null; values: Record<string, string>; setValues: (values: Record<string, string>) => void; approvers: Approver[]; approversLoading: boolean; busy: boolean; onCancel: () => void; onSubmit: () => void }) {
   const { user, apiFetch } = useAuth()
   const [copied, setCopied] = useState(false)
   const currentReqNumber = values.requestNumber || 'REQ0010010'
@@ -4224,21 +4128,14 @@ export function ServiceRequestForm({ service, dynamicForm, values, setValues, ap
                 </Box>
               ) : (
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-                  <select
-                    className="sn-select-styled"
-                    value={values.approverId ?? 'ADMIN_TRIAGE'}
-                    onChange={(e) => {
-                      const app = approvers.find((a) => a.id === e.target.value)
-                      setValues({ ...values, approverId: e.target.value, approverName: app?.fullName ?? 'Administrator Queue' })
-                    }}
-                  >
-                    <option value="ADMIN_TRIAGE">{approversLoading ? 'Loading approvers...' : '-- Administrator Queue (Default Fallback) --'}</option>
-                    {approvers.map((a) => (
-                      <option key={a.id} value={a.id}>{a.fullName}</option>
-                    ))}
-                  </select>
-                  <Typography sx={{ fontSize: 11, color: '#d97706' }}>
-                    No personal manager assigned to your account. Request will safely route to the Administrator queue for triage.
+                  <TextField
+                    size="small"
+                    value={values.approverName || (approvers.length > 0 ? approvers[0].fullName : 'Administrator Queue')}
+                    slotProps={{ input: { readOnly: true } }}
+                    sx={{ '& .MuiInputBase-root': { bgcolor: '#f8fafc' } }}
+                  />
+                  <Typography sx={{ fontSize: 11, color: '#059669', fontWeight: 600 }}>
+                    Automatically routed to your designated corporate reporting manager.
                   </Typography>
                 </Box>
               )}

@@ -170,6 +170,9 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
         String shortDesc = input.effectiveShortDescription();
         String desc = (input.description() != null) ? input.description().trim() : "";
         String correlationId = UUID.randomUUID().toString();
+        IncidentEntity duplicateParent = findExactOpenDuplicate(input.category(), input.service(), shortDesc);
+        boolean majorIncident = priority.startsWith("1");
+        String routedGroup = majorIncident ? "Incident Management" : routeIncidentGroup(input.category());
 
         // Attempt live synchronization with external ServiceNow Cloud instance
         String externalId = null;
@@ -187,6 +190,11 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
             snPayload.put("urgency", statusMapper.mapSeverityToServiceNow(urgency));
             snPayload.put("caller_id", caller);
             snPayload.put("correlation_id", correlationId);
+            snPayload.put("assignment_group", routedGroupId(input.category(), majorIncident));
+            if (majorIncident) snPayload.put("work_notes", "[AUTO-ESCALATION] P1 major incident detected. Routed to Incident Management for immediate response.");
+            if (duplicateParent != null && duplicateParent.getExternalId() != null) {
+                snPayload.put("parent", duplicateParent.getExternalId());
+            }
 
             Map<String, Object> snResponse = serviceNowClient.createIncident(snPayload);
             if (snResponse != null && snResponse.get("number") != null) {
@@ -221,7 +229,8 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
         );
         incident.setExternalLink(externalId, externalSystem);
         incident.setCorrelationId(correlationId);
-        incident.setAssignmentGroup(ServiceNowIncidentMapper.DEFAULT_ASSIGNMENT_GROUP);
+        if (duplicateParent != null) incident.setParentIncidentId(duplicateParent.getId());
+        incident.setAssignmentGroup(routedGroup);
         incident.setSyncStatus(syncStatus);
         incident.setSyncError(syncError);
         if (outage) {
@@ -233,6 +242,15 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
         if (outage) {
             comments.save(new IncidentCommentEntity(saved.getId(), "system",
                     "ServiceNow unreachable during submission (" + syncError + "). Record preserved locally and queued for background retry."));
+        }
+        if (duplicateParent != null) {
+            comments.save(new IncidentCommentEntity(saved.getId(), "system",
+                    "Automatically linked as a duplicate of " + duplicateParent.getIncidentNumber()
+                            + " because the active incident has the same category, service, and exact summary."));
+        }
+        if (majorIncident) {
+            comments.save(new IncidentCommentEntity(saved.getId(), "system",
+                    "[AUTO-ESCALATION] P1 major incident detected; assigned to Incident Management for immediate response."));
         }
 
         return view(saved);
@@ -288,6 +306,13 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
                         String usrStr = usr instanceof Map<?, ?> m ? String.valueOf(m.get("display_value") != null ? m.get("display_value") : m.get("value")) : String.valueOf(usr);
                         if (!usrStr.isBlank() && !"null".equalsIgnoreCase(usrStr)) incident.addAssignee(usrStr);
                     }
+                    Object parent = snData.get("parent");
+                    String parentExternalId = parent instanceof Map<?, ?> m
+                            ? String.valueOf(m.get("value")) : (parent == null ? "" : String.valueOf(parent));
+                    if (!parentExternalId.isBlank() && !"null".equalsIgnoreCase(parentExternalId)) {
+                        incidents.findFirstByExternalIdOrderByCreatedAtDesc(parentExternalId)
+                                .ifPresent(parentIncident -> incident.setParentIncidentId(parentIncident.getId()));
+                    }
 
                     String mappedState = statusMapper.mapServiceNowStateToLocal(snState);
                     if (mappedState != null && !mappedState.equalsIgnoreCase(incident.getState())) {
@@ -325,7 +350,7 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
                 snPayload.put("correlation_id", incident.getCorrelationId());
             }
             if (incident.getAssignmentGroup() != null && !incident.getAssignmentGroup().isBlank()) {
-                snPayload.put("assignment_group", incident.getAssignmentGroup());
+                snPayload.put("assignment_group", routedGroupId(incident.getCategory(), incident.getPriority() != null && incident.getPriority().startsWith("1")));
             }
 
             Map<String, Object> snResponse = serviceNowClient.createIncident(snPayload);
@@ -446,6 +471,58 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
         return 3;
     }
 
+    private static String routeIncidentGroup(String category) {
+        if (category == null) return "Incident Management";
+        return switch (category.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "network" -> "Network Operations Lead";
+            case "database" -> "Core Banking DBA";
+            case "hardware" -> "Hardware Support Specialist";
+            default -> "Incident Management";
+        };
+    }
+
+    private static String routedGroupId(String category, boolean majorIncident) {
+        if (majorIncident) return "12a586cd0bb23200ecfd818393673a30";
+        if (category == null) return "12a586cd0bb23200ecfd818393673a30";
+        return switch (category.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "network" -> "653a23ce2fbc17107528118a6fa4e3b0";
+            case "database" -> "a23a63ce2fbc17107528118a6fa4e34a";
+            case "hardware" -> "4a3a63ce2fbc17107528118a6fa4e326";
+            default -> "12a586cd0bb23200ecfd818393673a30";
+        };
+    }
+
+    private IncidentEntity findExactOpenDuplicate(String category, String service, String shortDescription) {
+        String normalizedSummary = normalizeSummary(shortDescription);
+        if (normalizedSummary.length() < 12) return null;
+        Instant cutoff = Instant.now().minusSeconds(72 * 60 * 60);
+        return incidents.findTop100ByOrderByCreatedAtDesc().stream()
+                .filter(candidate -> candidate.getCreatedAt() != null && candidate.getCreatedAt().isAfter(cutoff))
+                .filter(candidate -> candidate.getParentIncidentId() == null)
+                .filter(candidate -> !isTerminal(candidate.getState()))
+                .filter(candidate -> category != null && category.equalsIgnoreCase(candidate.getCategory()))
+                .filter(candidate -> sameOptionalText(service, candidate.getService()))
+                .filter(candidate -> normalizedSummary.equals(normalizeSummary(candidate.getShortDescription())))
+                .findFirst().orElse(null);
+    }
+
+    private static boolean sameOptionalText(String first, String second) {
+        String a = first == null ? "" : first.trim();
+        String b = second == null ? "" : second.trim();
+        return a.isEmpty() ? b.isEmpty() : a.equalsIgnoreCase(b);
+    }
+
+    private static String normalizeSummary(String summary) {
+        if (summary == null) return "";
+        return summary.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]+", " ").trim().replaceAll("\\s+", " ");
+    }
+
+    private static boolean isTerminal(String state) {
+        if (state == null) return false;
+        String normalized = state.toLowerCase(java.util.Locale.ROOT);
+        return normalized.contains("resolved") || normalized.contains("closed") || normalized.contains("cancel");
+    }
+
     private IncidentEntity find(UUID id) {
         return incidents.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Incident not found"));
@@ -491,7 +568,10 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
                 incident.getUpdatedAt(),
                 incident.getAssignmentGroup(),
                 incident.getSyncStatus() != null ? incident.getSyncStatus() : "SYNCED",
-                incident.getSyncError()
+                incident.getSyncError(),
+                incident.getParentIncidentId(),
+                incident.getParentIncidentId() == null ? null : incidents.findById(incident.getParentIncidentId())
+                        .map(IncidentEntity::getIncidentNumber).orElse(null)
         );
     }
 }

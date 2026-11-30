@@ -304,6 +304,10 @@ export default function ChangeManagement({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!isManagerAdmin) {
+      setToast('Only managers and administrators have authorization to raise change requests.')
+      return
+    }
     setSubmitting(true)
     try {
       const payload = {
@@ -384,7 +388,7 @@ export default function ChangeManagement({
   const inProgressCount = stats.IN_PROGRESS || 0
   const closedCount = stats.CLOSED || 0
 
-  if (createModalOpen) {
+  if (createModalOpen && isManagerAdmin) {
     return (
       <Box className="sn-form-container">
         {/* ServiceNow Header */}
@@ -731,26 +735,28 @@ export default function ChangeManagement({
           >
             Refresh
           </Button>
-          <Button
-            variant="contained"
-            onClick={() => {
-              setForm({
-                ...initialForm,
-                requestedBy: currentUserName || '',
-                requesterEmail: currentUserEmail || '',
-              })
-              setCreateModalOpen(true)
-            }}
-            startIcon={<AddRounded />}
-            sx={{
-              bgcolor: 'white',
-              color: '#1e3a8a',
-              fontWeight: 700,
-              '&:hover': { bgcolor: '#f8fafc' },
-            }}
-          >
-            New Change Request
-          </Button>
+          {isManagerAdmin && (
+            <Button
+              variant="contained"
+              onClick={() => {
+                setForm({
+                  ...initialForm,
+                  requestedBy: currentUserName || '',
+                  requesterEmail: currentUserEmail || '',
+                })
+                setCreateModalOpen(true)
+              }}
+              startIcon={<AddRounded />}
+              sx={{
+                bgcolor: 'white',
+                color: '#1e3a8a',
+                fontWeight: 700,
+                '&:hover': { bgcolor: '#f8fafc' },
+              }}
+            >
+              New Change Request
+            </Button>
+          )}
         </Box>
       </Paper>
 
@@ -858,13 +864,19 @@ export default function ChangeManagement({
                 ? 'Try adjusting your filters or search terms.'
                 : 'Create your first change request to begin the lifecycle.'}
             </Typography>
-            <Button
-              variant="contained"
-              onClick={() => setCreateModalOpen(true)}
-              startIcon={<AddRounded />}
-            >
-              Create Change Request
-            </Button>
+            {isManagerAdmin ? (
+              <Button
+                variant="contained"
+                onClick={() => setCreateModalOpen(true)}
+                startIcon={<AddRounded />}
+              >
+                Create Change Request
+              </Button>
+            ) : (
+              <Alert severity="info" sx={{ maxWidth: 500, mx: 'auto', mt: 1, borderRadius: 2 }}>
+                Change Requests (RFCs) can only be raised by designated Managers and IT Administrators. Contact your reporting manager if an operational change is needed.
+              </Alert>
+            )}
           </Box>
         ) : (
           <TableContainer sx={{ overflowX: 'auto', borderRadius: 2 }}>

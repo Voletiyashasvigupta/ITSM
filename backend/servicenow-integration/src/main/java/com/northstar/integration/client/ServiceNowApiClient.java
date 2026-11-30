@@ -605,6 +605,42 @@ public class ServiceNowApiClient {
             }
         }
 
+        // Step 4: Create sysapproval_approver records in ServiceNow for the designated manager approver
+        Object rawApprover = payload.get("approver");
+        if (rawApprover == null || String.valueOf(rawApprover).isBlank()) {
+            rawApprover = payload.get("approver_name");
+        }
+        if (rawApprover == null || String.valueOf(rawApprover).isBlank()) {
+            rawApprover = "Sarah Jenkins";
+        }
+        try {
+            String approverSysId = resolveUserSysId(String.valueOf(rawApprover));
+            if (approverSysId != null) {
+                if (reqSysId != null) {
+                    Map<String, Object> reqApproval = new HashMap<>();
+                    reqApproval.put("sysapproval", reqSysId);
+                    reqApproval.put("document_id", reqSysId);
+                    reqApproval.put("source_table", "sc_request");
+                    reqApproval.put("approver", approverSysId);
+                    reqApproval.put("state", "requested");
+                    createRecord("sysapproval_approver", reqApproval);
+                    log.info("Created sysapproval_approver on sc_request {} for approver {}", reqSysId, approverSysId);
+                }
+                if (ritmSysId != null) {
+                    Map<String, Object> ritmApproval = new HashMap<>();
+                    ritmApproval.put("sysapproval", ritmSysId);
+                    ritmApproval.put("document_id", ritmSysId);
+                    ritmApproval.put("source_table", "sc_req_item");
+                    ritmApproval.put("approver", approverSysId);
+                    ritmApproval.put("state", "requested");
+                    createRecord("sysapproval_approver", ritmApproval);
+                    log.info("Created sysapproval_approver on sc_req_item {} for approver {}", ritmSysId, approverSysId);
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to create sysapproval_approver records in ServiceNow: {}", ex.getMessage());
+        }
+
         return combined;
     }
 

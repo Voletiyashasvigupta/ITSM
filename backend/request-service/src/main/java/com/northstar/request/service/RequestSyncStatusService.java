@@ -59,7 +59,7 @@ public class RequestSyncStatusService {
             if (request == null) return;
             RequestStatus previous = request.getStatus();
             RequestStatus next = forced != null ? forced : (request.getApproverId() == null ? RequestStatus.SUBMITTED : RequestStatus.PENDING_APPROVAL);
-            if (previous == RequestStatus.REJECTED || previous == RequestStatus.APPROVED || previous == RequestStatus.IN_PROGRESS || previous == RequestStatus.COMPLETED) return;
+            if (previous == RequestStatus.REJECTED || previous == RequestStatus.APPROVED || previous == RequestStatus.IN_PROGRESS || previous == RequestStatus.COMPLETED || previous == RequestStatus.FULFILLED) return;
             if (previous != next) {
                 request.setStatus(next);
                 history.save(new RequestHistoryEntity(id, "system", "SYNC_STATUS", previous.name(), next.name(), null));

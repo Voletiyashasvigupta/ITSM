@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.math.BigDecimal;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -72,8 +73,10 @@ public class RequestSubmissionWriter {
         String fieldsJson;
         try { fieldsJson = mapper.writeValueAsString(input.fields() == null ? java.util.Map.of() : input.fields()); }
         catch (JsonProcessingException exception) { throw new IllegalArgumentException("Request fields are invalid", exception); }
+        boolean autoApproved = isAutoApprovedAssetPurchase(input);
         ServiceRequestEntity entity = new ServiceRequestEntity(
                 idempotencyKey, input.serviceName().trim(), input.description().trim(), requesterId, input.requestedForId().trim(), input.approverId().trim(), fieldsJson);
+        if (autoApproved) entity.setStatus(com.northstar.request.entity.RequestStatus.APPROVED);
         Map<String, String> storedFields = new HashMap<>(input.fields() == null ? Map.of() : input.fields());
         if (storedFields.get("orgGroup") != null) {
             entity.setOrgGroup(storedFields.get("orgGroup"));
@@ -122,6 +125,20 @@ public class RequestSubmissionWriter {
             }
             snPayload.put("requested_for", userForServiceNow);
             snPayload.put("opened_by", userForServiceNow);
+
+            String approverForServiceNow = storedFields.get("approverName");
+            if (approverForServiceNow == null || approverForServiceNow.isBlank()) {
+                approverForServiceNow = storedFields.get("approverEmail");
+            }
+            if (approverForServiceNow == null || approverForServiceNow.isBlank()) {
+                approverForServiceNow = input.approverId();
+            }
+            if (approverForServiceNow != null && !approverForServiceNow.isBlank()) {
+                snPayload.put("approver", approverForServiceNow);
+                if (storedFields.containsKey("approverName")) {
+                    snPayload.put("approver_name", storedFields.get("approverName"));
+                }
+            }
 
             String catItemId = storedFields.get("cat_item");
             if (catItemId == null || catItemId.isBlank()) catItemId = storedFields.get("catalogItemId");
@@ -174,11 +191,21 @@ public class RequestSubmissionWriter {
             } catch (Exception ignored) {}
         }
 
+        storedFields.put("workflowStage", autoApproved ? "IT_REVIEW" : "MANAGER_APPROVAL");
+        storedFields.put("workflowAssignment", autoApproved ? "Asset Management Team" : input.approverId().trim());
+        try {
+            entity.setFieldsJson(mapper.writeValueAsString(storedFields));
+        } catch (JsonProcessingException ignored) {}
+
         entity = requests.saveAndFlush(entity);
         if (entity.getApproverId() != null && !entity.getApproverId().isBlank()) {
-            approvals.save(new ApprovalEntity(entity.getId(), entity.getApproverId()));
+            approvals.save(autoApproved
+                    ? new ApprovalEntity(entity.getId(), "SYSTEM_AUTO_APPROVAL", "APPROVED", "Auto-approved: estimated budget is under $1,000 USD.")
+                    : new ApprovalEntity(entity.getId(), entity.getApproverId()));
         }
-        history.save(new RequestHistoryEntity(entity.getId(), requesterId, "SUBMITTED", null, entity.getStatus().name(), null));
+        history.save(new RequestHistoryEntity(entity.getId(), autoApproved ? "system" : requesterId,
+                autoApproved ? "AUTO_APPROVED" : "SUBMITTED", null, entity.getStatus().name(),
+                autoApproved ? "Estimated budget is under $1,000 USD; approved automatically and routed to IT Review." : null));
         if (outage) {
             history.save(new RequestHistoryEntity(entity.getId(), "system", "SERVICENOW_OUTAGE", null, entity.getStatus().name(),
                     "ServiceNow unreachable during submission (" + outageMessage + "). Record preserved locally and queued for background retry."));
@@ -192,6 +219,13 @@ public class RequestSubmissionWriter {
             throw new IllegalStateException("Could not create request outbox payload", exception);
         }
         return response(entity);
+    }
+
+    private static boolean isAutoApprovedAssetPurchase(RequestSubmission input) {
+        String service = input.serviceName() == null ? "" : input.serviceName().trim();
+        if (!(service.toLowerCase(java.util.Locale.ROOT).startsWith("asset purchase") || "Purchase an asset".equalsIgnoreCase(service))) return false;
+        String budget = input.fields() == null ? null : input.fields().get("estimatedBudget");
+        return budget != null && new BigDecimal(budget.trim()).compareTo(new BigDecimal("1000")) < 0;
     }
 
     private RequestSubmissionResponse response(ServiceRequestEntity entity) {

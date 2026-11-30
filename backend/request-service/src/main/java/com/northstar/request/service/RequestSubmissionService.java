@@ -7,6 +7,7 @@ import com.northstar.request.entity.ServiceRequestEntity;
 import com.northstar.request.repository.ServiceRequestRepository;
 import java.util.Collection;
 import java.util.Locale;
+import java.math.BigDecimal;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -106,7 +107,7 @@ public class RequestSubmissionService {
         var fields = input.fields() == null ? java.util.Map.<String, String>of() : input.fields();
         String service = input.serviceName().trim();
 
-        if ("Asset purchase".equalsIgnoreCase(service) || "Purchase an asset".equalsIgnoreCase(service)) {
+        if (service.toLowerCase(Locale.ROOT).startsWith("asset purchase") || "Purchase an asset".equalsIgnoreCase(service)) {
             boolean hasCategory = (fields.get("assetCategory") != null && !fields.get("assetCategory").isBlank())
                     || (fields.get("assetType") != null && !fields.get("assetType").isBlank());
             if (!hasCategory) {
@@ -117,6 +118,12 @@ public class RequestSubmissionService {
             }
             if (fields.get("reason") == null || fields.get("reason").isBlank()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing required request fields: reason");
+            }
+            String budget = fields.get("estimatedBudget");
+            try {
+                if (budget == null || budget.isBlank() || new BigDecimal(budget.trim()).signum() < 0) throw new NumberFormatException();
+            } catch (NumberFormatException invalidBudget) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Field 'estimatedBudget' must be a non-negative amount in USD");
             }
             // Quantity validation if present
             if (fields.get("quantity") != null && !fields.get("quantity").isBlank()) {

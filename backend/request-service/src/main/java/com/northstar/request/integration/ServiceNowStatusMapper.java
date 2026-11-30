@@ -43,10 +43,13 @@ public class ServiceNowStatusMapper {
         if ("3".equals(cleanState) || cleanStage.contains("complete")) {
             return RequestStatus.COMPLETED;
         }
+        if ((cleanStage.contains("it_review") || cleanStage.contains("it review")) && !"2".equals(cleanState)) {
+            return "approved".equals(cleanApproval) ? RequestStatus.APPROVED : RequestStatus.PENDING_APPROVAL;
+        }
         if ("2".equals(cleanState) || cleanStage.contains("fulfillment") || cleanStage.contains("delivery")) {
             return RequestStatus.IN_PROGRESS;
         }
-        if ("approved".equals(cleanApproval)) {
+        if ("approved".equals(cleanApproval) || cleanStage.contains("approved") || cleanStage.equals("request_approved")) {
             if (current == RequestStatus.PENDING_APPROVAL || current == RequestStatus.SUBMITTED) {
                 return RequestStatus.APPROVED;
             }

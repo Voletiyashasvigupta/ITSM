@@ -88,11 +88,15 @@ public class ServiceNowIncidentRetryScheduler {
             snPayload.put("impact", statusMapper.mapSeverityToServiceNow(incident.getImpact()));
             snPayload.put("urgency", statusMapper.mapSeverityToServiceNow(incident.getUrgency()));
             snPayload.put("caller_id", incident.getCaller());
+            if (incident.getParentIncidentId() != null) {
+                incidents.findById(incident.getParentIncidentId()).map(IncidentEntity::getExternalId)
+                        .filter(java.util.Objects::nonNull).ifPresent(parent -> snPayload.put("parent", parent));
+            }
             if (incident.getCorrelationId() != null) {
                 snPayload.put("correlation_id", incident.getCorrelationId());
             }
             if (incident.getAssignmentGroup() != null && !incident.getAssignmentGroup().isBlank()) {
-                snPayload.put("assignment_group", incident.getAssignmentGroup());
+                snPayload.put("assignment_group", routedGroupId(incident.getCategory(), incident.getPriority() != null && incident.getPriority().startsWith("1")));
             }
 
             Map<String, Object> snResponse = serviceNowClient.createIncident(snPayload);
@@ -130,5 +134,16 @@ public class ServiceNowIncidentRetryScheduler {
             }
             incidents.save(incident);
         }
+    }
+
+    private static String routedGroupId(String category, boolean majorIncident) {
+        if (majorIncident) return "12a586cd0bb23200ecfd818393673a30";
+        if (category == null) return "12a586cd0bb23200ecfd818393673a30";
+        return switch (category.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "network" -> "653a23ce2fbc17107528118a6fa4e3b0";
+            case "database" -> "a23a63ce2fbc17107528118a6fa4e34a";
+            case "hardware" -> "4a3a63ce2fbc17107528118a6fa4e326";
+            default -> "12a586cd0bb23200ecfd818393673a30";
+        };
     }
 }

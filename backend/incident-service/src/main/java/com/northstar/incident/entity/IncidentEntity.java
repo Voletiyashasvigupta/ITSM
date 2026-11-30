@@ -59,6 +59,9 @@ public class IncidentEntity {
     @Column(name = "assignment_group", length = 128)
     private String assignmentGroup;
 
+    @Column(name = "parent_incident_id", columnDefinition = "BINARY(16)")
+    private UUID parentIncidentId;
+
     @Column(name = "correlation_id", length = 128)
     private String correlationId;
 
@@ -245,6 +248,7 @@ public class IncidentEntity {
     public Instant getUpdatedAt() { return updatedAt; }
 
     public String getAssignmentGroup() { return assignmentGroup; }
+    public UUID getParentIncidentId() { return parentIncidentId; }
     public String getCorrelationId() { return correlationId; }
     public String getSyncStatus() { return syncStatus; }
     public String getSyncError() { return syncError; }
@@ -252,6 +256,7 @@ public class IncidentEntity {
     public Instant getNextSyncAttemptAt() { return nextSyncAttemptAt; }
 
     public void setAssignmentGroup(String assignmentGroup) { this.assignmentGroup = assignmentGroup; }
+    public void setParentIncidentId(UUID parentIncidentId) { this.parentIncidentId = parentIncidentId; }
     public void setCorrelationId(String correlationId) { this.correlationId = correlationId; }
     public void setSyncStatus(String syncStatus) { this.syncStatus = syncStatus; }
     public void setSyncError(String syncError) { this.syncError = syncError; }

@@ -30,6 +30,8 @@ import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRou
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
 import InfoOutlined from '@mui/icons-material/InfoOutlined'
 import SyncRounded from '@mui/icons-material/SyncRounded'
+import AddShoppingCartRounded from '@mui/icons-material/AddShoppingCartRounded'
+import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
 import type { PortalUser } from '../auth/AuthContext'
 import type { CatalogServiceItem } from './catalogData'
 
@@ -61,6 +63,12 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   onNavigate,
   onSubmit,
 }) => {
+  const isAssetPurchase = service.id === 'asset-purchase'
+  const products = service.fields.find((field) => field.name === 'assetCategory')?.options ?? []
+  const [cart, setCart] = useState<Array<{ id: number; product: string; configuration: string; quantity: number; unitCost: string }>>([])
+  const [nextCartId, setNextCartId] = useState(1)
+  const [cartDraft, setCartDraft] = useState({ product: products[0] ?? '', configuration: '', quantity: 1, unitCost: '' })
+  const cartTotal = cart.reduce((sum, item) => sum + item.quantity * (Number(item.unitCost) || 0), 0)
   // Step state: 'edit' | 'review'
   const [step, setStep] = useState<'edit' | 'review'>('edit')
 
@@ -74,11 +82,12 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
     }
   })
 
+  const defaultApproverId = user.managerId || (approvers.length > 0 ? approvers[0].id : 'a40b3d44-ccf5-4eb7-9956-b203b9d488b1')
+  const defaultApproverName = user.managerName || (approvers.length > 0 ? approvers[0].fullName : 'Sarah Jenkins')
+
   const [fieldValues, setFieldValues] = useState<Record<string, any>>(initialFields)
   const [urgency, setUrgency] = useState<string>('3 - Moderate')
-  const [selectedApproverId, setSelectedApproverId] = useState<string>(
-    user.managerId || (approvers.length > 0 ? approvers[0].id : '')
-  )
+  const selectedApproverId = defaultApproverId
   const [specialInstructions, setSpecialInstructions] = useState<string>('')
   const [errorMsg, setErrorMsg] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -97,6 +106,7 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
 
     // Validate mandatory fields
     for (const f of service.fields) {
+      if (isAssetPurchase && ['assetCategory', 'quantity'].includes(f.name)) continue
       if (f.required) {
         const val = fieldValues[f.name]
         if (val === undefined || val === null || (typeof val === 'string' && !val.trim())) {
@@ -105,9 +115,12 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
         }
       }
     }
-
-    if (!selectedApproverId && approvers.length > 0) {
-      setErrorMsg('Please select a designated manager approver for this request.')
+    if (isAssetPurchase && cart.length === 0) {
+      setErrorMsg('Add at least one product to your cart before continuing.')
+      return
+    }
+    if (isAssetPurchase && cart.some((item) => !item.configuration || !Number.isFinite(Number(item.unitCost)) || Number(item.unitCost) < 0)) {
+      setErrorMsg('Choose a configuration and enter a valid estimated unit cost for every cart item.')
       return
     }
 
@@ -135,6 +148,14 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
         deliveryLocation: fieldValues['deliveryLocation'] || fieldValues['deskLocation'] || fieldValues['shippingAddress'] || 'Corporate HQ Floor 2',
         variables: {
           ...fieldValues,
+          ...(isAssetPurchase ? {
+            cartItems: JSON.stringify(cart),
+            assetCategory: cart[0]?.product ?? '',
+            assetType: 'Peripherals & Accessories',
+            assetModel: cart.map((item) => `${item.product} — ${item.configuration} (x${item.quantity})`).join('; '),
+            quantity: String(cart.reduce((sum, item) => sum + item.quantity, 0)),
+            estimatedBudget: cartTotal.toFixed(2),
+          } : {}),
           reason: fieldValues['reason'] || fieldValues['justification'] || specialInstructions || `Standard business request for ${service.name}`,
           urgency,
           approverId: selectedApproverId,
@@ -262,7 +283,41 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                   1. Dynamic Service Variables
                 </Typography>
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2.5 }}>
-                  {service.fields.map((field) => (
+                  {isAssetPurchase && (
+                    <Paper variant="outlined" sx={{ p: 2.5, mb: 2.5, borderRadius: 2.5, borderColor: '#dbeafe', bgcolor: '#f8fbff' }}>
+                      <Typography variant="h6" sx={{ fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 1 }}>
+                        <AddShoppingCartRounded color="primary" /> Build your equipment cart
+                      </Typography>
+                      <Typography variant="body2" sx={{ color: '#64748b', mt: 0.5, mb: 2 }}>
+                        Select products and configurations, set quantities, and enter estimated unit costs. The cart total is routed through the assigned approver workflow.
+                      </Typography>
+                      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 2fr 1fr 1fr auto' }, gap: 1.5, alignItems: 'center' }}>
+                        <FormControl fullWidth size="small">
+                          <InputLabel id="cart-product-label">Product</InputLabel>
+                          <Select labelId="cart-product-label" label="Product" value={cartDraft.product} onChange={(e) => setCartDraft((draft) => ({ ...draft, product: e.target.value, configuration: '' }))}>
+                            {products.map((product) => <MenuItem key={product} value={product}>{product}</MenuItem>)}
+                          </Select>
+                        </FormControl>
+                        <FormControl fullWidth size="small">
+                          <InputLabel id="cart-config-label">Configuration</InputLabel>
+                          <Select labelId="cart-config-label" label="Configuration" value={cartDraft.configuration} onChange={(e) => setCartDraft((draft) => ({ ...draft, configuration: e.target.value }))}>
+                            {['Standard', 'Ergonomic configuration', 'USB-C / Thunderbolt configuration', 'High-resolution / performance configuration'].map((configuration) => <MenuItem key={configuration} value={configuration}>{configuration}</MenuItem>)}
+                          </Select>
+                        </FormControl>
+                        <TextField size="small" type="number" label="Quantity" slotProps={{ htmlInput: { min: 1, step: 1 } }} value={cartDraft.quantity} onChange={(e) => setCartDraft((draft) => ({ ...draft, quantity: Math.max(1, Number.parseInt(e.target.value, 10) || 1) }))} />
+                        <TextField size="small" type="number" label="Est. unit cost (USD)" slotProps={{ htmlInput: { min: 0, step: '0.01' } }} value={cartDraft.unitCost} onChange={(e) => setCartDraft((draft) => ({ ...draft, unitCost: e.target.value }))} />
+                        <Button variant="contained" startIcon={<AddShoppingCartRounded />} disabled={!cartDraft.product || !cartDraft.configuration || cartDraft.unitCost === '' || Number(cartDraft.unitCost) < 0} onClick={() => { setCart((items) => [...items, { ...cartDraft, id: nextCartId }]); setNextCartId((id) => id + 1); setCartDraft((draft) => ({ ...draft, configuration: '', quantity: 1, unitCost: '' })) }}>Add item</Button>
+                      </Box>
+                      {cart.length > 0 && <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                        {cart.map((item) => <Box key={item.id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, p: 1.5, bgcolor: '#fff', border: '1px solid #e2e8f0', borderRadius: 2 }}>
+                          <Box><Typography sx={{ fontWeight: 700, fontSize: 13 }}>{item.product}</Typography><Typography sx={{ color: '#64748b', fontSize: 12 }}>{item.configuration} · Qty {item.quantity} · ${Number(item.unitCost).toFixed(2)} each</Typography></Box>
+                          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}><Typography sx={{ fontWeight: 800 }}>${(item.quantity * Number(item.unitCost)).toFixed(2)}</Typography><Button aria-label="Remove item" color="error" onClick={() => setCart((items) => items.filter((entry) => entry.id !== item.id))}><DeleteOutlineRounded /></Button></Box>
+                        </Box>)}
+                        <Typography sx={{ textAlign: 'right', fontWeight: 800, fontSize: 16 }}>Estimated total: ${cartTotal.toFixed(2)} USD</Typography>
+                      </Box>}
+                    </Paper>
+                  )}
+                  {service.fields.filter((field) => !isAssetPurchase || !['assetCategory', 'quantity'].includes(field.name)).map((field) => (
                     <Box
                       key={field.name}
                       sx={{
@@ -378,21 +433,22 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                     </Select>
                   </FormControl>
 
-                  <FormControl fullWidth size="small">
-                    <InputLabel id="approver-label">Designated Manager Approver *</InputLabel>
-                    <Select
-                      labelId="approver-label"
-                      label="Designated Manager Approver *"
-                      value={selectedApproverId}
-                      onChange={(e) => setSelectedApproverId(e.target.value)}
-                    >
-                      {approvers.map((appr) => (
-                        <MenuItem key={appr.id} value={appr.id}>
-                          {appr.fullName} ({appr.email || 'Manager'})
-                        </MenuItem>
-                      ))}
-                    </Select>
-                  </FormControl>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label="Assigned Reporting Manager (Approver)"
+                    value={defaultApproverName}
+                    slotProps={{
+                      input: {
+                        readOnly: true,
+                      },
+                    }}
+                    helperText="Corporate policy: Automatically routed to your designated reporting manager"
+                    sx={{
+                      '& .MuiInputBase-root': { bgcolor: '#f8fafc' },
+                      '& .MuiFormHelperText-root': { color: '#059669', fontWeight: 600 },
+                    }}
+                  />
 
                   <Box sx={{ gridColumn: { xs: '1', sm: '1 / span 2' } }}>
                     <TextField
@@ -547,12 +603,21 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
 
             <Divider sx={{ my: 3 }} />
 
+            {isAssetPurchase && <Box sx={{ mb: 3 }}>
+              <Typography variant="subtitle1" sx={{ fontWeight: 800, color: '#0f172a', mb: 1.5 }}>Shopping Cart</Typography>
+              {cart.map((item) => <Box key={item.id} sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, py: 1, borderBottom: '1px solid #e2e8f0' }}>
+                <Typography sx={{ fontSize: 13 }}>{item.product} · {item.configuration} · Qty {item.quantity}</Typography>
+                <Typography sx={{ fontSize: 13, fontWeight: 700 }}>${(item.quantity * Number(item.unitCost)).toFixed(2)}</Typography>
+              </Box>)}
+              <Typography sx={{ textAlign: 'right', fontWeight: 800, mt: 1 }}>Estimated total: ${cartTotal.toFixed(2)} USD</Typography>
+            </Box>}
+
             {/* Submitted Form Variables */}
             <Typography variant="subtitle1" sx={{ fontWeight: 800, color: '#0f172a', mb: 2 }}>
               Configured Dynamic Variables
             </Typography>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
-              {service.fields.map((field) => {
+              {service.fields.filter((field) => !isAssetPurchase || !['assetCategory', 'quantity'].includes(field.name)).map((field) => {
                 const val = fieldValues[field.name]
                 return (
                   <Box key={field.name} sx={{ p: 2, borderRadius: 2, bgcolor: '#ffffff', border: '1px solid #e2e8f0' }}>
@@ -659,7 +724,7 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
               </Box>
               <Chip
                 label={submissionResult?.status || 'PENDING APPROVAL'}
-                color="warning"
+                color={submissionResult?.status?.includes('APPROVED') ? 'success' : 'warning'}
                 sx={{ fontWeight: 800, fontSize: 11 }}
               />
             </Box>

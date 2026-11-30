@@ -38,12 +38,14 @@ export interface ChangeItem {
 
 export interface LiventoChangesViewProps {
   changes: ChangeItem[]
+  isManagerAdmin?: boolean
   onNewChange: (payload: any) => Promise<boolean>
   onRefresh: () => void
 }
 
 export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
   changes,
+  isManagerAdmin = false,
   onNewChange,
   onRefresh,
 }) => {
@@ -220,15 +222,17 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
               />
             </div>
 
-            <button
-              type="button"
-              onClick={() => setOpenModal(true)}
-              className="livento-pill-btn active"
-              style={{ padding: '0.45rem 1rem', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-            >
-              <AddRounded sx={{ fontSize: 16 }} />
-              New Change Request
-            </button>
+            {isManagerAdmin && (
+              <button
+                type="button"
+                onClick={() => setOpenModal(true)}
+                className="livento-pill-btn active"
+                style={{ padding: '0.45rem 1rem', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+              >
+                <AddRounded sx={{ fontSize: 16 }} />
+                New Change Request
+              </button>
+            )}
           </div>
         </div>
 

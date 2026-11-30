@@ -35,6 +35,10 @@ public interface IncidentRepository extends JpaRepository<IncidentEntity, UUID> 
      */
     List<IncidentEntity> findAllByOrderByCreatedAtDesc();
 
+    List<IncidentEntity> findTop100ByOrderByCreatedAtDesc();
+
+    java.util.Optional<IncidentEntity> findFirstByExternalIdOrderByCreatedAtDesc(String externalId);
+
     /**
      * Finds all incidents by synchronization status (e.g. PENDING_RETRY).
      */

@@ -1,14 +1,5 @@
 import React, { useState } from 'react'
 import {
-  Button,
-  Chip,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Typography,
-} from '@mui/material'
-import {
   LiventoKpiGrid,
   type LiventoKpiItem,
 } from './LiventoKpiGrid'
@@ -16,7 +7,6 @@ import ReportProblemRounded from '@mui/icons-material/ReportProblemRounded'
 import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded'
 import SyncRounded from '@mui/icons-material/SyncRounded'
 import TaskAltRounded from '@mui/icons-material/TaskAltRounded'
-import PhoneRounded from '@mui/icons-material/PhoneRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
 import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
@@ -71,8 +61,6 @@ export const LiventoDashboard: React.FC<LiventoDashboardProps> = ({
   const [selectedMonth, setSelectedMonth] = useState('Monthly')
   const [monthOffset, setMonthOffset] = useState(1) // 0: May, 1: June, 2: July, 3: August 2026
   const [selectedDay, setSelectedDay] = useState(2)
-  const [contactModalUser, setContactModalUser] = useState<any | null>(null)
-  const [onCallRosterOpen, setOnCallRosterOpen] = useState(false)
 
   const monthNames = ['May 2026', 'June 2026', 'July 2026', 'August 2026']
 
@@ -150,15 +138,6 @@ export const LiventoDashboard: React.FC<LiventoDashboardProps> = ({
       item.caller.toLowerCase().includes(term)
     )
   })
-
-  // On-call team members
-  const onCallTeam = [
-    { name: 'Jessica Chen', location: 'IT Infrastructure, NY', avatar: 'JC', role: 'DevOps Lead' },
-    { name: 'John Doe', location: 'Database Admin, CA', avatar: 'JD', role: 'DBA Specialist' },
-    { name: 'Hailee S.', location: 'Security Operations, NY', avatar: 'HS', role: 'SecOps Eng' },
-    { name: 'Evan Chris', location: 'Platform Reliability, TX', avatar: 'EC', role: 'SRE Lead' },
-    { name: 'Emily Paris', location: 'Service Desk Support, CA', avatar: 'EP', role: 'Support Agent' },
-  ]
 
   return (
     <div>
@@ -727,8 +706,8 @@ export const LiventoDashboard: React.FC<LiventoDashboardProps> = ({
         </div>
       </div>
 
-      {/* Bottom Row: Main Data Table (Left) + On-Call Contacts (Right) */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(300px, 1fr)', gap: 20 }}>
+      {/* Operational Ticket Queue */}
+      <div style={{ width: '100%' }}>
         {/* Main Data Table */}
         <div className="livento-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
@@ -915,219 +894,7 @@ export const LiventoDashboard: React.FC<LiventoDashboardProps> = ({
           </div>
         </div>
 
-        {/* On-Call Support Contacts Card ("Leads Contact" style) */}
-        <div className="livento-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-            <div style={{ fontFamily: 'Manrope, sans-serif', fontSize: 16, fontWeight: 800, color: '#0f172a' }}>
-              On-Call Support Team
-            </div>
-            <div title="View Complete On-Call Roster" style={{ display: 'inline-flex' }}>
-              <ArrowForwardRounded
-                sx={{ fontSize: 16, color: '#94a3b8', cursor: 'pointer' }}
-                onClick={() => setOnCallRosterOpen(true)}
-              />
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {onCallTeam.map((member, idx) => (
-              <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div
-                  style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}
-                  onClick={() => setContactModalUser(member)}
-                >
-                  <div
-                    style={{
-                      width: 34,
-                      height: 34,
-                      borderRadius: '50%',
-                      background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-                      color: '#ffffff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontSize: 11,
-                      fontWeight: 800,
-                    }}
-                  >
-                    {member.avatar}
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>{member.name}</div>
-                    <div style={{ fontSize: 11, color: '#94a3b8' }}>{member.location}</div>
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    width: 30,
-                    height: 30,
-                    borderRadius: '50%',
-                    background: '#f1f5f9',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    cursor: 'pointer',
-                    color: '#0284c7',
-                  }}
-                  title={`Contact ${member.name}`}
-                  onClick={() => setContactModalUser(member)}
-                >
-                  <PhoneRounded sx={{ fontSize: 15 }} />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
       </div>
-
-      {/* Contact Operator Modal Dialog */}
-      <Dialog
-        open={Boolean(contactModalUser)}
-        onClose={() => setContactModalUser(null)}
-        maxWidth="xs"
-        fullWidth
-        slotProps={{
-          paper: {
-            sx: {
-              borderRadius: 3,
-              p: 1,
-            },
-          },
-        }}
-      >
-        <DialogTitle sx={{ fontWeight: 800, fontSize: 17, pb: 1 }}>
-          On-Call Incident Escalation
-        </DialogTitle>
-        <DialogContent>
-          {contactModalUser && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div
-                  style={{
-                    width: 44,
-                    height: 44,
-                    borderRadius: '50%',
-                    background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
-                    color: '#ffffff',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: 14,
-                    fontWeight: 800,
-                  }}
-                >
-                  {contactModalUser.avatar}
-                </div>
-                <div>
-                  <Typography sx={{ fontWeight: 800, fontSize: 15, color: '#0f172a' }}>
-                    {contactModalUser.name}
-                  </Typography>
-                  <Typography sx={{ fontSize: 12, color: '#0284c7', fontWeight: 600 }}>
-                    {contactModalUser.role} · {contactModalUser.location}
-                  </Typography>
-                </div>
-              </div>
-
-              <div style={{ background: '#f8fafc', padding: '12px 14px', borderRadius: 12, border: '1px solid #edf2f7' }}>
-                <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>Paging Channel:</div>
-                <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', marginTop: 2 }}>
-                  +1 (212) 555-0199 (Ext 401)
-                </div>
-                <div style={{ fontSize: 11, color: '#64748b', marginTop: 4 }}>
-                  Shift Group: Northstar - Service Desk & Infrastructure
-                </div>
-              </div>
-
-              <Typography sx={{ fontSize: 12, color: '#64748b' }}>
-                Paging this operator will record an automated work note in ServiceNow incident triage logs.
-              </Typography>
-            </div>
-          )}
-        </DialogContent>
-        <DialogActions sx={{ p: 2, pt: 0 }}>
-          <Button onClick={() => setContactModalUser(null)}>Close</Button>
-          <Button
-            variant="contained"
-            startIcon={<PhoneRounded />}
-            onClick={() => {
-              alert(`Paging dispatched to ${contactModalUser?.name} via Northstar Voice Gateway.`)
-              setContactModalUser(null)
-            }}
-            sx={{ borderRadius: 9999, px: 2.5 }}
-          >
-            Dispatch Call
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      {/* On-Call Team Roster Modal */}
-      <Dialog
-        open={onCallRosterOpen}
-        onClose={() => setOnCallRosterOpen(false)}
-        maxWidth="sm"
-        fullWidth
-        slotProps={{
-          paper: {
-            sx: {
-              borderRadius: 3,
-              p: 1,
-            },
-          },
-        }}
-      >
-        <DialogTitle sx={{ fontWeight: 800, fontSize: 18, pb: 1 }}>
-          Complete On-Call Operations Roster
-        </DialogTitle>
-        <DialogContent>
-          <Typography sx={{ color: '#64748b', fontSize: 13, mb: 2 }}>
-            Tier-1 and Tier-2 incident engineers currently assigned to the active operational rotation:
-          </Typography>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {onCallTeam.map((member, i) => (
-              <div
-                key={i}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 14px',
-                  background: '#f8fafc',
-                  border: '1px solid #edf2f7',
-                  borderRadius: 12,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <div
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: '50%',
-                      background: '#0284c7',
-                      color: '#ffffff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontSize: 11,
-                      fontWeight: 800,
-                    }}
-                  >
-                    {member.avatar}
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a' }}>{member.name}</div>
-                    <div style={{ fontSize: 11, color: '#64748b' }}>{member.role} · {member.location}</div>
-                  </div>
-                </div>
-                <Chip label="On-Shift" size="small" color="success" sx={{ fontSize: 10, height: 22, fontWeight: 700 }} />
-              </div>
-            ))}
-          </div>
-        </DialogContent>
-        <DialogActions sx={{ p: 2, pt: 0 }}>
-          <Button onClick={() => setOnCallRosterOpen(false)}>Close</Button>
-        </DialogActions>
-      </Dialog>
     </div>
   )
 }

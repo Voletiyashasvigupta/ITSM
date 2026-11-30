@@ -1,5 +1,7 @@
 package com.northstar.request.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.northstar.request.client.AuthServiceClient;
 import com.northstar.request.entity.ApprovalEntity;
 import com.northstar.request.entity.RequestHistoryEntity;
@@ -19,6 +21,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -60,16 +63,25 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
     private final RequestStateMachine stateMachine;
     private final ServiceNowRequestClient serviceNowClient;
     private final AuthServiceClient authClient;
+    private final ObjectMapper mapper;
 
     LocalApprovalServiceImpl(ApprovalRepository a, ServiceRequestRepository r, RequestHistoryRepository h,
                              RequestStateMachine stateMachine, ServiceNowRequestClient serviceNowClient,
                              AuthServiceClient authClient) {
+        this(a, r, h, stateMachine, serviceNowClient, authClient, new ObjectMapper());
+    }
+
+    @Autowired
+    LocalApprovalServiceImpl(ApprovalRepository a, ServiceRequestRepository r, RequestHistoryRepository h,
+                             RequestStateMachine stateMachine, ServiceNowRequestClient serviceNowClient,
+                             AuthServiceClient authClient, ObjectMapper mapper) {
         this.approvals = a;
         this.requests = r;
         this.history = h;
         this.stateMachine = stateMachine;
         this.serviceNowClient = serviceNowClient;
         this.authClient = authClient;
+        this.mapper = mapper;
     }
 
     @Override
@@ -156,17 +168,39 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
         stateMachine.require(from, target);
         a.decide(approve ? "APPROVED" : "REJECTED", comment == null ? null : comment.trim());
         r.setStatus(target);
-        history.save(new RequestHistoryEntity(r.getId(), actor, approve ? "APPROVED" : "REJECTED", from.name(), target.name(), comment));
+        updateWorkflowFields(r, approve ? "IT_REVIEW" : "REJECTED", approve ? "Asset Management Team" : null);
+        String action = approve ? "MANAGER_APPROVED" : "MANAGER_REJECTED";
+        String auditComment = approve
+                ? "Manager approved request; automatically routed to Asset Management Team for review."
+                : (comment == null ? null : comment.trim());
+        history.save(new RequestHistoryEntity(r.getId(), actor, action, from.name(), target.name(), auditComment));
 
         if (r.getExternalId() != null && !r.getExternalId().isBlank()) {
             Map<String, Object> snUpdate = new HashMap<>();
             snUpdate.put("approval", approve ? "approved" : "rejected");
-            snUpdate.put("state", approve ? "2" : "4");
-            snUpdate.put("work_notes", (approve ? "Approved" : "Rejected") + " by " + actor + " in Service Hub" + (comment != null && !comment.isBlank() ? ": " + comment.trim() : ""));
+            if (!approve) snUpdate.put("state", "4");
+            snUpdate.put("work_notes", approve
+                    ? "Approved by " + actor + " in Service Hub; routed to Asset Management Team for review."
+                    : "Rejected by " + actor + " in Service Hub" + (comment != null && !comment.isBlank() ? ": " + comment.trim() : ""));
             serviceNowClient.updateRequest(r.getExternalId(), snUpdate);
         }
 
         return view(a);
+    }
+
+    private void updateWorkflowFields(ServiceRequestEntity request, String stage, String assignment) {
+        Map<String, String> fields = new HashMap<>();
+        try {
+            if (request.getFieldsJson() != null && !request.getFieldsJson().isBlank()) {
+                fields.putAll(mapper.readValue(request.getFieldsJson(), new TypeReference<Map<String, String>>() {}));
+            }
+        } catch (Exception ignored) {}
+        fields.put("workflowStage", stage);
+        if (assignment == null || assignment.isBlank()) fields.remove("workflowAssignment");
+        else fields.put("workflowAssignment", assignment);
+        try {
+            request.setFieldsJson(mapper.writeValueAsString(fields));
+        } catch (Exception ignored) {}
     }
 
     private ApprovalResponse view(ApprovalEntity a) {

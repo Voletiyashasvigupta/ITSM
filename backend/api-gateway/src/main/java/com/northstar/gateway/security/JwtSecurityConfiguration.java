@@ -64,6 +64,8 @@ public class JwtSecurityConfiguration {
                         .hasAnyRole("ADMIN", "MANAGER_ADMIN")
                         .pathMatchers("/api/audit/**").hasAnyRole("ADMIN", "MANAGER_ADMIN", "AUDITOR")
                         .pathMatchers("/api/auth/internal/**").denyAll()
+                        .pathMatchers(org.springframework.http.HttpMethod.POST, "/api/changes", "/api/changes/**")
+                        .hasAnyRole("ADMIN", "MANAGER_ADMIN", "MANAGER", "CHANGE_MANAGER")
                         .anyExchange().authenticated())
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(jwt -> jwt
                         .jwtAuthenticationConverter(new ReactiveJwtAuthenticationConverterAdapter(jwtAuthenticationConverter))))

@@ -52,6 +52,8 @@ class ServiceNowStatusMapperTest {
     void mapsApprovalCorrectly() {
         assertEquals(RequestStatus.APPROVED,
                 mapper.mapToLocalStatus("approved", "1", "waiting_for_approval", RequestStatus.PENDING_APPROVAL));
+        assertEquals(RequestStatus.APPROVED,
+                mapper.mapToLocalStatus("requested", "1", "request_approved", RequestStatus.PENDING_APPROVAL));
     }
 
     @Test

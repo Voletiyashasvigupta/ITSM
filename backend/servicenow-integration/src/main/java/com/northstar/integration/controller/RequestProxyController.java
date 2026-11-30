@@ -42,7 +42,31 @@ public class RequestProxyController {
 
     @GetMapping("/{sysId}")
     public Map<String, Object> getRequest(@PathVariable("sysId") String sysId) {
-        return client.getRecord("sc_req_item", sysId);
+        Map<String, Object> record = null;
+        try {
+            record = client.getRecord("sc_req_item", sysId);
+        } catch (Exception ex) {
+            record = client.getRecord("sc_request", sysId);
+        }
+        if (record != null) {
+            // If this is an sc_req_item, verify if its parent sc_request was approved
+            Object reqRef = record.get("request");
+            String parentReqSysId = null;
+            if (reqRef instanceof Map<?, ?> m && m.get("value") != null) {
+                parentReqSysId = String.valueOf(m.get("value"));
+            } else if (reqRef instanceof String s && !s.isBlank()) {
+                parentReqSysId = s;
+            }
+            if (parentReqSysId != null && !"approved".equalsIgnoreCase(String.valueOf(record.get("approval")))) {
+                try {
+                    Map<String, Object> parentReq = client.getRecord("sc_request", parentReqSysId);
+                    if (parentReq != null && "approved".equalsIgnoreCase(String.valueOf(parentReq.get("approval")))) {
+                        record.put("approval", "approved");
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        return record;
     }
 
     @PatchMapping("/{sysId}")

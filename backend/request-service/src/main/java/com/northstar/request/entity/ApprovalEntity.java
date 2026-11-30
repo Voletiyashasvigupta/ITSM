@@ -55,6 +55,12 @@ public class ApprovalEntity {
         this.createdAt = Instant.now();
     }
 
+    /** Constructs an approval record with an automated initial decision when applicable. */
+    public ApprovalEntity(UUID requestId, String approverId, String decision, String comment) {
+        this(requestId, approverId);
+        if (!"PENDING".equals(decision)) decide(decision, comment);
+    }
+
     /**
      * Records the approver's final decision.
      *

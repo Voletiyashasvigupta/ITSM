@@ -62,6 +62,8 @@ export interface RequestDetailViewProps {
   onBack: () => void
   onSyncWithServiceNow?: () => Promise<void>
   onCancelRequest?: () => Promise<void>
+  canProcessWorkflow?: boolean
+  onAdvanceWorkflow?: (status: 'IN_PROGRESS' | 'COMPLETED') => Promise<void>
 }
 
 const STAGES = ['Submitted', 'Manager Approval', 'IT Review', 'Fulfillment', 'Closed']
@@ -72,10 +74,13 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
   onBack,
   onSyncWithServiceNow,
   onCancelRequest,
+  canProcessWorkflow = false,
+  onAdvanceWorkflow,
 }) => {
   const [syncing, setSyncing] = useState(false)
   const [cancelling, setCancelling] = useState(false)
   const [actionMsg, setActionMsg] = useState('')
+  const [workflowBusy, setWorkflowBusy] = useState(false)
 
   const getActiveStep = (status: string) => {
     const s = status?.toUpperCase() || ''
@@ -83,13 +88,20 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
     if (s.includes('APPROVAL') || s.includes('PENDING')) return 1
     if (s === 'APPROVED' || s === 'IN_REVIEW' || s === 'UNDER_REVIEW') return 2
     if (s === 'FULFILLMENT' || s === 'IN_PROGRESS') return 3
-    if (s === 'COMPLETED' || s === 'RESOLVED' || s === 'CLOSED') return 5
+    if (s === 'COMPLETED' || s === 'FULFILLED' || s === 'RESOLVED' || s === 'CLOSED') return 5
     if (s === 'REJECTED' || s === 'CANCELLED') return 1
     return 1
   }
 
   const activeStep = getActiveStep(request.status)
   const isTerminated = ['REJECTED', 'CANCELLED'].includes(request.status?.toUpperCase() || '')
+
+  // Automatically sync with ServiceNow when viewing request details
+  React.useEffect(() => {
+    if (onSyncWithServiceNow && request.id) {
+      void onSyncWithServiceNow()
+    }
+  }, [request.id])
 
   const handleSync = async () => {
     if (!onSyncWithServiceNow) return
@@ -115,6 +127,21 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
       setActionMsg('Could not cancel request.')
     } finally {
       setCancelling(false)
+    }
+  }
+
+  const advanceWorkflow = async (status: 'IN_PROGRESS' | 'COMPLETED') => {
+    if (!onAdvanceWorkflow) return
+    setWorkflowBusy(true)
+    try {
+      await onAdvanceWorkflow(status)
+      setActionMsg(status === 'IN_PROGRESS'
+        ? 'IT review completed. The request is now assigned to the fulfillment team.'
+        : 'Fulfillment completed. The request is closed.')
+    } catch (error) {
+      setActionMsg(error instanceof Error ? error.message : 'The workflow could not advance.')
+    } finally {
+      setWorkflowBusy(false)
     }
   }
 
@@ -165,7 +192,7 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
             <Chip
               label={request.status.replace(/_/g, ' ')}
               color={
-                ['COMPLETED', 'RESOLVED', 'CLOSED'].includes(request.status?.toUpperCase())
+                  ['COMPLETED', 'FULFILLED', 'RESOLVED', 'CLOSED'].includes(request.status?.toUpperCase())
                   ? 'success'
                   : ['REJECTED', 'CANCELLED'].includes(request.status?.toUpperCase())
                   ? 'error'
@@ -190,6 +217,16 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
         </Box>
 
         <Box sx={{ display: 'flex', gap: 1.5 }}>
+          {canProcessWorkflow && onAdvanceWorkflow && request.status === 'APPROVED' && (
+            <Button variant="contained" size="small" onClick={() => void advanceWorkflow('IN_PROGRESS')} disabled={workflowBusy}>
+              {workflowBusy ? 'Updating…' : 'Complete IT Review & Start Fulfillment'}
+            </Button>
+          )}
+          {canProcessWorkflow && onAdvanceWorkflow && request.status === 'IN_PROGRESS' && (
+            <Button variant="contained" color="success" size="small" onClick={() => void advanceWorkflow('COMPLETED')} disabled={workflowBusy}>
+              {workflowBusy ? 'Updating…' : 'Complete Fulfillment & Close'}
+            </Button>
+          )}
           {onSyncWithServiceNow && (
             <Button
               variant="outlined"
@@ -202,7 +239,7 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
               {syncing ? 'Syncing…' : 'Sync ServiceNow'}
             </Button>
           )}
-          {onCancelRequest && !['COMPLETED', 'REJECTED', 'CANCELLED'].includes(request.status?.toUpperCase()) && (
+          {onCancelRequest && !['COMPLETED', 'FULFILLED', 'REJECTED', 'CANCELLED'].includes(request.status?.toUpperCase()) && (
             <Button
               variant="outlined"
               color="error"
@@ -411,10 +448,18 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
 
           <Paper elevation={0} sx={{ p: 3, borderRadius: 2.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
             <Typography sx={{ fontWeight: 800, fontSize: 14, color: '#0f172a', mb: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
-              <HourglassEmptyRounded sx={{ fontSize: 18, color: '#d97706' }} /> Approval Information
+              <HourglassEmptyRounded sx={{ fontSize: 18, color: '#d97706' }} /> Workflow Assignment
             </Typography>
             <Typography sx={{ fontSize: 13, color: '#475569', lineHeight: 1.5 }}>
-              Assigned to <strong>{request.approverName || 'Manager'}</strong>. Upon approval, automated tasks are dispatched to the fulfillment team.
+              {request.status === 'PENDING_APPROVAL'
+                ? <>Waiting for <strong>{request.approverName || 'the assigned manager'}</strong> to review this request.</>
+                : request.status === 'APPROVED'
+                ? <>IT review is assigned to <strong>{request.variables?.workflowAssignment || 'Asset Management Team'}</strong>. After review, complete the IT Review action to route it to fulfillment.</>
+                : request.status === 'IN_PROGRESS'
+                ? <>Fulfillment is assigned to <strong>{request.variables?.workflowAssignment || 'the fulfillment team'}</strong>. Mark it complete when the work is finished to close the request.</>
+                : request.status === 'COMPLETED' || request.status === 'FULFILLED'
+                ? <>All workflow stages are complete. This request is closed.</>
+                : <>Assigned approver: <strong>{request.approverName || 'Manager'}</strong>.</>}
             </Typography>
           </Paper>
         </Box>

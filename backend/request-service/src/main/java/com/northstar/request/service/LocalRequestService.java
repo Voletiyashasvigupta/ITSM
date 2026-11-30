@@ -299,9 +299,32 @@ class LocalRequestServiceImpl implements LocalRequestService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Confidential People support request access is restricted");
         }
         RequestStatus from = r.getStatus();
+        if (target == RequestStatus.APPROVED || target == RequestStatus.REJECTED || target == RequestStatus.PENDING_APPROVAL) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Manager approval decisions must use the approval workflow");
+        }
+        if (target == RequestStatus.IN_PROGRESS && from != RequestStatus.APPROVED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Complete IT Review before starting fulfillment");
+        }
+        if (target == RequestStatus.COMPLETED && from != RequestStatus.IN_PROGRESS) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Complete fulfillment before closing the request");
+        }
         stateMachine.require(from, target);
         r.setStatus(target);
-        history.save(new RequestHistoryEntity(id, actor, "STATUS_CHANGED", from.name(), target.name(), null));
+        String action = "STATUS_CHANGED";
+        String comment = null;
+        if (target == RequestStatus.IN_PROGRESS) {
+            String group = isAssetPurchase(r.getServiceName()) ? "Asset Support Team" : "Service Fulfillment";
+            updateWorkflowFields(r, "FULFILLMENT", group);
+            action = "IT_REVIEW_COMPLETED";
+            comment = "IT review completed; request automatically routed to " + group + ".";
+            syncWorkflowStage(r, "2", "IT review completed; fulfillment has started.");
+        } else if (target == RequestStatus.COMPLETED || target == RequestStatus.FULFILLED) {
+            updateWorkflowFields(r, "CLOSED", null);
+            action = "FULFILLMENT_COMPLETED";
+            comment = "Fulfillment completed; request closed.";
+            syncWorkflowStage(r, "3", "Fulfillment completed; request closed.");
+        }
+        history.save(new RequestHistoryEntity(id, actor, action, from.name(), target.name(), comment));
         return toResponse(r);
     }
 
@@ -317,12 +340,41 @@ class LocalRequestServiceImpl implements LocalRequestService {
         RequestStatus target = RequestStatus.CANCELLED;
         stateMachine.require(from, target);
         r.setStatus(target);
+        updateWorkflowFields(r, "CANCELLED", null);
         history.save(new RequestHistoryEntity(id, actor, "CANCELLED", from.name(), target.name(), "Canceled by user"));
         return toResponse(r);
     }
 
     private ServiceRequestEntity find(UUID id) {
         return requests.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Request not found"));
+    }
+
+    private void updateWorkflowFields(ServiceRequestEntity request, String stage, String assignment) {
+        Map<String, String> fields = new HashMap<>();
+        try {
+            if (request.getFieldsJson() != null && !request.getFieldsJson().isBlank()) {
+                fields.putAll(mapper.readValue(request.getFieldsJson(), new TypeReference<Map<String, String>>() {}));
+            }
+        } catch (Exception ignored) {}
+        fields.put("workflowStage", stage);
+        if (assignment == null || assignment.isBlank()) fields.remove("workflowAssignment");
+        else fields.put("workflowAssignment", assignment);
+        try {
+            request.setFieldsJson(mapper.writeValueAsString(fields));
+        } catch (Exception ignored) {}
+    }
+
+    private static boolean isAssetPurchase(String serviceName) {
+        return serviceName != null && (serviceName.toLowerCase(java.util.Locale.ROOT).startsWith("asset purchase")
+                || "Purchase an asset".equalsIgnoreCase(serviceName));
+    }
+
+    private void syncWorkflowStage(ServiceRequestEntity request, String serviceNowState, String workNote) {
+        if (request.getExternalId() == null || request.getExternalId().isBlank()) return;
+        Map<String, Object> update = new HashMap<>();
+        update.put("state", serviceNowState);
+        update.put("work_notes", workNote);
+        serviceNowClient.updateRequest(request.getExternalId(), update);
     }
 
     private void assertRead(ServiceRequestEntity r, String actor, boolean isAdmin, boolean isManager) {
