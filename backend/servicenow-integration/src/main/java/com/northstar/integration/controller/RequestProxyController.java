@@ -99,6 +99,13 @@ public class RequestProxyController {
         return client.updateRecord("sc_req_item", sysId, payload);
     }
 
+    @PostMapping("/{sysId}/approval-decision")
+    public Map<String, Object> decideApproval(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
+        boolean approve = Boolean.parseBoolean(String.valueOf(payload.getOrDefault("approve", false)));
+        String comment = payload.get("comment") != null ? String.valueOf(payload.get("comment")) : null;
+        return client.decideApproval(sysId, approve, comment);
+    }
+
     private static boolean isClosedComplete(Map<String, Object> task) {
         String state = referenceValue(task.get("state")).replace(' ', '_');
         return "3".equals(state) || "closed_complete".equalsIgnoreCase(state);

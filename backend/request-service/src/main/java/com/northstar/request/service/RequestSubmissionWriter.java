@@ -1,6 +1,7 @@
 package com.northstar.request.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.northstar.request.dto.RequestSubmission;
 import com.northstar.request.dto.RequestSubmissionResponse;
@@ -15,6 +16,7 @@ import com.northstar.request.entity.RequestHistoryEntity;
 import com.northstar.request.integration.ServiceNowRequestClient;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.math.BigDecimal;
@@ -236,11 +238,37 @@ public class RequestSubmissionWriter {
         return response(entity);
     }
 
-    private static boolean isAutoApprovedAssetPurchase(RequestSubmission input) {
+    private boolean isAutoApprovedAssetPurchase(RequestSubmission input) {
         String service = input.serviceName() == null ? "" : input.serviceName().trim();
         if (!(service.toLowerCase(java.util.Locale.ROOT).startsWith("asset purchase") || "Purchase an asset".equalsIgnoreCase(service))) return false;
-        String budget = input.fields() == null ? null : input.fields().get("estimatedBudget");
-        return budget != null && new BigDecimal(budget.trim()).compareTo(new BigDecimal("1000")) < 0;
+        if (input.fields() == null) return false;
+        BigDecimal total = calculateAuthoritativeTotal(input.fields());
+        return total != null && total.compareTo(new BigDecimal("1000")) < 0;
+    }
+
+    private BigDecimal calculateAuthoritativeTotal(Map<String, String> fields) {
+        String cartJson = fields.get("cartItems");
+        if (cartJson != null && !cartJson.isBlank()) {
+            try {
+                List<Map<String, Object>> items = mapper.readValue(cartJson, new TypeReference<List<Map<String, Object>>>() {});
+                if (!items.isEmpty()) {
+                    BigDecimal sum = BigDecimal.ZERO;
+                    for (Map<String, Object> item : items) {
+                        BigDecimal qty = new BigDecimal(String.valueOf(item.getOrDefault("quantity", "1")).trim());
+                        BigDecimal unit = new BigDecimal(String.valueOf(item.getOrDefault("unitCost", "0")).trim());
+                        sum = sum.add(qty.multiply(unit));
+                    }
+                    return sum;
+                }
+            } catch (Exception ignored) {}
+        }
+        String budget = fields.get("estimatedBudget");
+        if (budget == null || budget.isBlank()) return null;
+        try {
+            return new BigDecimal(budget.trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 
     private RequestSubmissionResponse response(ServiceRequestEntity entity) {

@@ -24,7 +24,7 @@ bootstrap:
     username: ${BOOTSTRAP_ADMIN_USERNAME:admin}
     email: ${BOOTSTRAP_ADMIN_EMAIL:}
     password: ${BOOTSTRAP_ADMIN_PASSWORD:}
-    full-name: ${BOOTSTRAP_ADMIN_NAME:Northstar Administrator}
+    full-name: ${BOOTSTRAP_ADMIN_NAME:Jordan Hayes}
 portal:
   impersonation:
     enabled: ${PORTAL_IMPERSONATION_ENABLED:true}

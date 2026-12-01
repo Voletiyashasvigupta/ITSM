@@ -62,6 +62,33 @@ const SERVICE_NOW_ASSET_ITEMS: Record<string, string> = {
   'Wireless Keyboard and Mouse': '729166dc47d20950f53d37d2846d434a',
 }
 
+const SERVICE_NOW_ASSET_PRICES: Record<string, string> = {
+  'Standard 24-inch Monitor': '250.00',
+  'Standard 22-inch Monitor': '190.00',
+  'Plantronics Wideband Headset': '120.00',
+  'Wireless Keyboard and Mouse': '85.00',
+}
+
+const SERVICE_NOW_CATALOG_ITEM_MAP: Record<string, { sysId: string; defaultPrice: string }> = {
+  'developer-workstation': { sysId: '2ab7077237153000158bbfc8bcbe5da9', defaultPrice: '1099.99' },
+  'standard-laptop': { sysId: '04b7e94b4f7b4200086eeed18110c7fd', defaultPrice: '1100.00' },
+  'dev-laptop-pc': { sysId: '3cecd2350a0a0a6a013a3a35a5e41c07', defaultPrice: '1100.00' },
+  'macbook-power-adapter': { sysId: '393193e6edd7d100ee518397ffc384fc', defaultPrice: '75.84' },
+  'lenovo-power-adapter': { sysId: '3e91b7ec901b2100772e740ccdbe25c7', defaultPrice: '99.99' },
+  'pixel-4a': { sysId: '07d8173e9756cd1021983d1e6253af1d', defaultPrice: '529.00' },
+  'telephone-extension': { sysId: '3d18a2e20a0a0a6a011d8f65faee3481', defaultPrice: '195.00' },
+  'cloud-db-access': { sysId: '039c516237b1300054b6a3549dbe5dfc', defaultPrice: '139.99' },
+  'vpn-access': { sysId: '039c516237b1300054b6a3549dbe5dfc', defaultPrice: '139.99' },
+  'database-access': { sysId: '039c516237b1300054b6a3549dbe5dfc', defaultPrice: '139.99' },
+  'role-delegation': { sysId: '01205b180a0a0b3000b6efd641d24b75', defaultPrice: '0.00' },
+  'email-alias': { sysId: '0317ba9d47120510f53d37d2846d43bb', defaultPrice: '0.00' },
+  'password-reset': { sysId: '29a39e830a0a0b27007d1e200ad52253', defaultPrice: '0.00' },
+  'enterprise-software-license': { sysId: '10d69689c611227600ffeba41c664824', defaultPrice: '0.00' },
+  'software-installation': { sysId: '10d69689c611227600ffeba41c664824', defaultPrice: '0.00' },
+  'adobe-acrobat-pro': { sysId: '0e046da64fc3c2c0960f95bd0210c706', defaultPrice: '0.00' },
+  'cisco-jabber-softphone': { sysId: '03e7c02c471e0950f53d37d2846d433c', defaultPrice: '0.00' },
+}
+
 export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   service,
   user,
@@ -71,10 +98,18 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   onSubmit,
 }) => {
   const isAssetPurchase = service.id === 'asset-purchase'
-  const products = service.fields.find((field) => field.name === 'assetCategory')?.options ?? []
+  const supportsCart = service.id !== 'new-hire-bundle'
+  const mappedCatalog = SERVICE_NOW_CATALOG_ITEM_MAP[service.id]
+  const products = isAssetPurchase
+    ? (service.fields.find((field) => field.name === 'assetCategory')?.options ?? [])
+    : [service.name]
   const [cart, setCart] = useState<Array<{ id: number; product: string; configuration: string; quantity: number; unitCost: string; serviceNowItemId: string }>>([])
   const [nextCartId, setNextCartId] = useState(1)
-  const [cartDraft, setCartDraft] = useState({ product: products[0] ?? '', configuration: '', quantity: 1, unitCost: '' })
+  const initialProduct = products[0] ?? service.name
+  const initialUnitCost = isAssetPurchase
+    ? (SERVICE_NOW_ASSET_PRICES[initialProduct] ?? '')
+    : (mappedCatalog?.defaultPrice ?? '0.00')
+  const [cartDraft, setCartDraft] = useState({ product: initialProduct, configuration: isAssetPurchase ? '' : 'Standard', quantity: 1, unitCost: initialUnitCost })
   const cartTotal = cart.reduce((sum, item) => sum + item.quantity * (Number(item.unitCost) || 0), 0)
   // Step state: 'edit' | 'review'
   const [step, setStep] = useState<'edit' | 'review'>('edit')
@@ -159,11 +194,16 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
         deliveryLocation: fieldValues['deliveryLocation'] || fieldValues['deskLocation'] || fieldValues['shippingAddress'] || 'Corporate HQ Floor 2',
         variables: {
           ...fieldValues,
+          ...(mappedCatalog?.sysId ? { cat_item: mappedCatalog.sysId } : {}),
           ...(isAssetPurchase ? {
             cartItems: JSON.stringify(cart),
             assetCategory: cart[0]?.product ?? '',
             assetType: 'Peripherals & Accessories',
             assetModel: cart.map((item) => `${item.product} — ${item.configuration} (x${item.quantity})`).join('; '),
+            quantity: String(cart.reduce((sum, item) => sum + item.quantity, 0)),
+            estimatedBudget: cartTotal.toFixed(2),
+          } : supportsCart && cart.length > 0 ? {
+            cartItems: JSON.stringify(cart),
             quantity: String(cart.reduce((sum, item) => sum + item.quantity, 0)),
             estimatedBudget: cartTotal.toFixed(2),
           } : {}),
@@ -294,18 +334,18 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                   1. Dynamic Service Variables
                 </Typography>
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2.5 }}>
-                  {isAssetPurchase && (
-                    <Paper variant="outlined" sx={{ p: 2.5, mb: 2.5, borderRadius: 2.5, borderColor: '#dbeafe', bgcolor: '#f8fbff' }}>
+                  {supportsCart && (
+                    <Paper variant="outlined" sx={{ gridColumn: { xs: '1', sm: '1 / -1' }, p: 2.5, mb: 0.5, borderRadius: 2.5, borderColor: '#dbeafe', bgcolor: '#f8fbff' }}>
                       <Typography variant="h6" sx={{ fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 1 }}>
-                        <AddShoppingCartRounded color="primary" /> Build your equipment cart
+                        <AddShoppingCartRounded color="primary" /> {isAssetPurchase ? 'Build your equipment cart' : 'Build your service cart (optional)'}
                       </Typography>
                       <Typography variant="body2" sx={{ color: '#64748b', mt: 0.5, mb: 2 }}>
-                        Select products and configurations, set quantities, and enter estimated unit costs. The cart total is routed through the assigned approver workflow.
+                        Select items and configurations, set quantities, and review estimated unit costs. Requests under $1,000 USD are auto-approved; $1,000+ route to manager approval.
                       </Typography>
-                      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 2fr 1fr 1fr auto' }, gap: 1.5, alignItems: 'center' }}>
+                      <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', lg: '2fr 2fr 100px 160px auto' }, gap: 1.5, alignItems: 'center' }}>
                         <FormControl fullWidth size="small">
                           <InputLabel id="cart-product-label">Product</InputLabel>
-                          <Select labelId="cart-product-label" label="Product" value={cartDraft.product} onChange={(e) => setCartDraft((draft) => ({ ...draft, product: e.target.value, configuration: '' }))}>
+                          <Select labelId="cart-product-label" label="Product" value={cartDraft.product} onChange={(e) => setCartDraft((draft) => ({ ...draft, product: e.target.value, configuration: isAssetPurchase ? '' : 'Standard', unitCost: isAssetPurchase ? (SERVICE_NOW_ASSET_PRICES[e.target.value] ?? '') : (mappedCatalog?.defaultPrice ?? '0.00') }))}>
                             {products.map((product) => <MenuItem key={product} value={product}>{product}</MenuItem>)}
                           </Select>
                         </FormControl>
@@ -317,7 +357,7 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                         </FormControl>
                         <TextField size="small" type="number" label="Quantity" slotProps={{ htmlInput: { min: 1, step: 1 } }} value={cartDraft.quantity} onChange={(e) => setCartDraft((draft) => ({ ...draft, quantity: Math.max(1, Number.parseInt(e.target.value, 10) || 1) }))} />
                         <TextField size="small" type="number" label="Est. unit cost (USD)" slotProps={{ htmlInput: { min: 0, step: '0.01' } }} value={cartDraft.unitCost} onChange={(e) => setCartDraft((draft) => ({ ...draft, unitCost: e.target.value }))} />
-                        <Button variant="contained" startIcon={<AddShoppingCartRounded />} disabled={!cartDraft.product || !cartDraft.configuration || !SERVICE_NOW_ASSET_ITEMS[cartDraft.product] || cartDraft.unitCost === '' || Number(cartDraft.unitCost) < 0} onClick={() => { setCart((items) => [...items, { ...cartDraft, id: nextCartId, serviceNowItemId: SERVICE_NOW_ASSET_ITEMS[cartDraft.product] }]); setNextCartId((id) => id + 1); setCartDraft((draft) => ({ ...draft, configuration: '', quantity: 1, unitCost: '' })) }}>Add item</Button>
+                        <Button variant="contained" startIcon={<AddShoppingCartRounded />} disabled={!cartDraft.product || !cartDraft.configuration || !(isAssetPurchase ? SERVICE_NOW_ASSET_ITEMS[cartDraft.product] : mappedCatalog?.sysId) || cartDraft.unitCost === '' || Number(cartDraft.unitCost) < 0} onClick={() => { const itemSysId = isAssetPurchase ? SERVICE_NOW_ASSET_ITEMS[cartDraft.product] : (mappedCatalog?.sysId ?? ''); setCart((items) => [...items, { ...cartDraft, id: nextCartId, serviceNowItemId: itemSysId }]); setNextCartId((id) => id + 1); setCartDraft((draft) => ({ ...draft, configuration: isAssetPurchase ? '' : 'Standard', quantity: 1, unitCost: isAssetPurchase ? (SERVICE_NOW_ASSET_PRICES[draft.product] ?? '') : (mappedCatalog?.defaultPrice ?? '0.00') })) }}>Add item</Button>
                       </Box>
                       {cart.length > 0 && <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
                         {cart.map((item) => <Box key={item.id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, p: 1.5, bgcolor: '#fff', border: '1px solid #e2e8f0', borderRadius: 2 }}>

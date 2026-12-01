@@ -123,9 +123,32 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
                     .sorted((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()))
                     .map(this::view).toList();
         }
-        return approvals.findByApproverIdOrderByCreatedAtDesc(actor).stream()
+        List<ApprovalEntity> directlyDecided = approvals.findByApproverIdOrderByCreatedAtDesc(actor).stream()
                 .filter(a -> !"PENDING".equals(a.getDecision()))
-                .map(this::view).toList();
+                .toList();
+        if (!isManager) {
+            return directlyDecided.stream().map(this::view).toList();
+        }
+        Set<UUID> seenApprovalIds = directlyDecided.stream().map(ApprovalEntity::getId).collect(Collectors.toSet());
+        List<ApprovalEntity> allScoped = new ArrayList<>(directlyDecided);
+        List<String> subordinateIds = authClient.getSubordinateIds(actor);
+        if (!subordinateIds.isEmpty()) {
+            List<ApprovalEntity> decidedAcrossOrg = approvals.findAll().stream()
+                    .filter(a -> !"PENDING".equals(a.getDecision()))
+                    .sorted((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()))
+                    .toList();
+            for (ApprovalEntity app : decidedAcrossOrg) {
+                if (!seenApprovalIds.contains(app.getId())) {
+                    requests.findById(app.getRequestId()).ifPresent(req -> {
+                        if (subordinateIds.contains(req.getRequestedForId()) || subordinateIds.contains(req.getRequesterId())) {
+                            seenApprovalIds.add(app.getId());
+                            allScoped.add(app);
+                        }
+                    });
+                }
+            }
+        }
+        return allScoped.stream().map(this::view).toList();
     }
 
     @Override
@@ -190,16 +213,12 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
         }
 
         if (r.getExternalId() != null && !r.getExternalId().isBlank()) {
-            Map<String, Object> snUpdate = new HashMap<>();
-            snUpdate.put("approval", approve ? "approved" : "rejected");
-            if (!approve) snUpdate.put("state", "4");
-            if (itReviewCompleted) snUpdate.put("state", "2");
-            snUpdate.put("work_notes", approve
+            String snNote = approve
                     ? (itReviewCompleted
                         ? "Approved by " + actor + "; required-data IT Review passed automatically. Fulfillment started with " + fulfillmentGroup + "."
                         : "Approved by " + actor + " in Service Hub; automated IT Review is waiting for complete request details.")
-                    : "Rejected by " + actor + " in Service Hub" + (comment != null && !comment.isBlank() ? ": " + comment.trim() : ""));
-            serviceNowClient.updateRequest(r.getExternalId(), snUpdate);
+                    : "Rejected by " + actor + " in Service Hub" + (comment != null && !comment.isBlank() ? ": " + comment.trim() : "");
+            serviceNowClient.decideApproval(r.getExternalId(), approve, snNote);
         }
 
         return view(a);

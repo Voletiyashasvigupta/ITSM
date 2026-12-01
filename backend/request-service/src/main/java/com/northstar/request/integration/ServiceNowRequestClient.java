@@ -96,4 +96,26 @@ public class ServiceNowRequestClient {
             throw new IllegalStateException("ServiceNow request update failed", ex);
         }
     }
+
+    /**
+     * Records a manager approval or rejection decision against ServiceNow's sysapproval_approver
+     * and synchronizes the parent sc_req_item / sc_request.
+     */
+    public Map<String, Object> decideApproval(String sysId, boolean approve, String comment) {
+        try {
+            Map<String, Object> body = Map.of(
+                    "approve", approve,
+                    "comment", comment == null ? "" : comment
+            );
+            return restClient.post()
+                    .uri("/requests/" + sysId + "/approval-decision")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+        } catch (Exception ex) {
+            log.warn("ServiceNow approval-decision sync failed for {}: {}", sysId, ex.getMessage());
+            return null;
+        }
+    }
 }

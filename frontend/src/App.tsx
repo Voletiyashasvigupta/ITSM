@@ -660,7 +660,7 @@ export default function App() {
     setWorkspaceLoading(true); setWorkspaceError('')
     try {
       // 1. Live ServiceNow Integration fetches & Northstar request service fetches
-      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes, localRequestsRes, approvalResponse] = await Promise.all([
+      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes, localRequestsRes, approvalResponse, approvalHistoryResponse] = await Promise.all([
         apiFetch('/api/integration/incidents?limit=50').catch(() => null),
         apiFetch('/api/integration/requests?limit=50').catch(() => null),
         apiFetch('/api/integration/changes?limit=50').catch(() => null),
@@ -668,6 +668,7 @@ export default function App() {
         apiFetch('/api/integration/dashboard/stats').catch(() => null),
         apiFetch('/api/requests?page=0&size=50').catch(() => null),
         apiFetch('/api/approvals/pending').catch(() => null),
+        apiFetch('/api/approvals/history').catch(() => null),
       ])
 
       let loadedIncidents = false
@@ -782,15 +783,33 @@ export default function App() {
         if (stats.totalChanges) setChangesCount(stats.totalChanges)
       }
 
-      if (approvalResponse && approvalResponse.ok) {
-        const approvalData = await approvalResponse.json() as any[]
-        if (Array.isArray(approvalData)) {
-          setApprovals(approvalData.filter((a) => a.decision === 'PENDING').map((a) => ({
-            id: a.id, requestId: a.requestId, requestNumber: a.requestNumber, title: a.serviceName,
-            employee: a.requesterId, initials: (a.requesterId || 'NA').slice(0, 2).toUpperCase(),
-            requested: new Date(a.createdAt).toLocaleDateString(),
-          })))
+      const combinedApprovals: any[] = []
+      const seenApprovalIds = new Set<string>()
+      for (const resp of [approvalResponse, approvalHistoryResponse]) {
+        if (resp && resp.ok) {
+          const approvalData = await resp.json() as any[]
+          if (Array.isArray(approvalData)) {
+            for (const a of approvalData) {
+              if (a?.id && !seenApprovalIds.has(a.id)) {
+                seenApprovalIds.add(a.id)
+                combinedApprovals.push({
+                  id: a.id,
+                  requestId: a.requestId,
+                  requestNumber: a.requestNumber,
+                  title: a.serviceName,
+                  employee: a.requesterId,
+                  initials: (a.requesterId || 'NA').slice(0, 2).toUpperCase(),
+                  requested: new Date(a.createdAt).toLocaleDateString(),
+                  decision: a.decision || 'PENDING',
+                  comment: a.comment || undefined,
+                })
+              }
+            }
+          }
         }
+      }
+      if (combinedApprovals.length > 0 || (approvalResponse && approvalResponse.ok)) {
+        setApprovals(combinedApprovals)
       }
 
       // Fallback for incidents if integration endpoint was empty
@@ -3055,7 +3074,7 @@ export function RequestDetailReport({
   onAddItem: () => void
 }) {
   const displayReqNumber = request.fields?.serviceNowReqNumber || (request.requestNumber?.startsWith('REQ') ? request.requestNumber : request.requestNumber?.replace(/^NSR-\d{8}-([A-F0-9]{4}).*$/i, 'REQ00000$1')) || request.requestNumber || 'REQ0000025'
-  const resolvedApproverName = approverName || request.description.match(/^Requested approver:\s*(.+)$/m)?.[1]?.trim() || request.approverId || 'Northstar Administrator'
+  const resolvedApproverName = approverName || request.description.match(/^Requested approver:\s*(.+)$/m)?.[1]?.trim() || request.approverId || 'Jordan Hayes'
 
   const getItemPrice = (itemName: string): number => {
     const lower = itemName.toLowerCase()

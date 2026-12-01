@@ -575,10 +575,26 @@ public class ServiceNowApiClient {
                     catch (NumberFormatException ex) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid cart item quantity"); }
                     if (itemQuantity < 1 || itemQuantity > 50) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cart item quantity must be between 1 and 50");
 
+                    Map<String, Object> mergedVars = new HashMap<>(requestVariables);
+                    if (item.get("variables") instanceof Map<?, ?> vars) {
+                        vars.forEach((k, v) -> mergedVars.put(String.valueOf(k), v));
+                    }
+                    mergedVars.putIfAbsent("requested_for", reqFor);
+                    Object existingJustification = mergedVars.get("justification");
+                    if (existingJustification == null || String.valueOf(existingJustification).isBlank()) {
+                        Object fallbackReason = mergedVars.get("reason");
+                        if (fallbackReason == null || String.valueOf(fallbackReason).isBlank()) {
+                            fallbackReason = payload.get("short_description");
+                        }
+                        mergedVars.put("justification", fallbackReason != null && !String.valueOf(fallbackReason).isBlank()
+                                ? String.valueOf(fallbackReason)
+                                : "Asset purchase request");
+                    }
+
                     Map<String, Object> addBody = new HashMap<>();
                     addBody.put("sysparm_quantity", itemQuantity);
                     addBody.put("sysparm_requested_for", reqFor);
-                    if (item.get("variables") instanceof Map<?, ?> vars) addBody.put("variables", vars);
+                    addBody.put("variables", mergedVars);
                     Map<String, Object> addResponse = restClient.post()
                             .uri(properties.baseUrl() + "/api/sn_sc/servicecatalog/items/" + itemId + "/add_to_cart")
                             .headers(headers -> headers.set("Authorization", authHeader))
@@ -589,9 +605,11 @@ public class ServiceNowApiClient {
                 }
 
                 Map<String, Object> orderResponse = restClient.post()
-                        .uri(properties.baseUrl() + "/api/sn_sc/servicecatalog/cart/submit_order")
+                        .uri(properties.baseUrl() + "/api/sn_sc/servicecatalog/cart/submit_order?sysparm_requested_for=" + reqFor)
                         .headers(headers -> headers.set("Authorization", authHeader))
-                        .contentType(MediaType.APPLICATION_JSON).retrieve()
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(Map.of("sysparm_requested_for", reqFor))
+                        .retrieve()
                         .body(new ParameterizedTypeReference<Map<String, Object>>() {});
                 if (orderResponse == null || !(orderResponse.get("result") instanceof Map<?, ?> order)) {
                     throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "ServiceNow catalog checkout returned an invalid response");
@@ -605,11 +623,35 @@ public class ServiceNowApiClient {
                 combined.put("request_number", requestNumber);
                 combined.put("number", requestNumber);
                 combined.put("sys_id", requestId);
-                List<Map<String, Object>> ritms = requestId == null ? List.of()
-                        : queryRecords("sc_req_item", "request=" + requestId + "^ORDERBYsys_created_on", 50);
-                if (Boolean.parseBoolean(String.valueOf(payload.getOrDefault("skip_approval", false)))) {
-                    for (Map<String, Object> ritm : ritms) {
-                        if (ritm.get("sys_id") != null) autoApproveCatalogItem(String.valueOf(ritm.get("sys_id")), requestId);
+                List<Map<String, Object>> ritms = List.of();
+                if (requestId != null) {
+                    for (int attempt = 0; attempt < 8; attempt++) {
+                        ritms = queryRecords("sc_req_item", "request=" + requestId + "^ORDERBYsys_created_on", 50);
+                        if (!ritms.isEmpty()) break;
+                        try { Thread.sleep(400L); }
+                        catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+                String managerSysId = resolveUserManagerSysId(reqFor);
+                if (requestId != null) {
+                    Map<String, Object> reqPatch = new HashMap<>();
+                    reqPatch.put("requested_for", reqFor);
+                    if (correlationId != null && !correlationId.isBlank()) {
+                        reqPatch.put("correlation_id", correlationId);
+                    }
+                    updateRecord("sc_request", requestId, reqPatch);
+                }
+                for (Map<String, Object> ritm : ritms) {
+                    if (ritm.get("sys_id") == null) continue;
+                    String ritmSysId = String.valueOf(ritm.get("sys_id"));
+                    updateRecord("sc_req_item", ritmSysId, Map.of("requested_for", reqFor));
+                    if (Boolean.parseBoolean(String.valueOf(payload.getOrDefault("skip_approval", false)))) {
+                        autoApproveCatalogItem(ritmSysId, requestId, managerSysId);
+                    } else {
+                        ensureManualApprovalRecord(ritmSysId, requestId, managerSysId);
                     }
                 }
                 if (!ritms.isEmpty()) {
@@ -617,9 +659,6 @@ public class ServiceNowApiClient {
                     combined.put("ritm_sys_id", first.get("sys_id"));
                     combined.put("ritm_number", first.get("number"));
                     combined.put("sys_id", first.get("sys_id"));
-                }
-                if (requestId != null && correlationId != null && !correlationId.isBlank()) {
-                    updateRecord("sc_request", requestId, Map.of("correlation_id", correlationId));
                 }
                 return combined;
             } catch (RuntimeException failure) {
@@ -642,9 +681,21 @@ public class ServiceNowApiClient {
         return new ArrayList<>();
     }
 
-    private void autoApproveCatalogItem(String ritmSysId, String requestSysId) {
-        // The portal's <$1,000 policy is an explicit automatic approval rule. Resolve any
-        // approval rows created by the attached flow so its Wait for Approval action can continue.
+    private String resolveUserManagerSysId(String userSysId) {
+        if (userSysId == null || userSysId.isBlank()) return null;
+        try {
+            List<Map<String, Object>> users = queryRecords("sys_user", "sys_id=" + userSysId, 1);
+            if (!users.isEmpty() && users.get(0).get("manager") instanceof Map<?, ?> mgrRef && mgrRef.get("value") != null) {
+                String mgr = String.valueOf(mgrRef.get("value")).trim();
+                return mgr.isBlank() ? null : mgr;
+            }
+        } catch (RuntimeException ex) {
+            log.warn("Could not resolve manager for sys_user {}: {}", userSysId, ex.getMessage());
+        }
+        return null;
+    }
+
+    private List<Map<String, Object>> waitForCatalogApprovals(String ritmSysId) {
         List<Map<String, Object>> approvals = List.of();
         for (int attempt = 0; attempt < 12; attempt++) {
             approvals = queryRecords("sysapproval_approver", "sysapproval=" + ritmSysId + "^source_table=sc_req_item", 20);
@@ -656,22 +707,167 @@ public class ServiceNowApiClient {
                 break;
             }
         }
+        return approvals;
+    }
+
+    private void autoApproveCatalogItem(String ritmSysId, String requestSysId) {
+        autoApproveCatalogItem(ritmSysId, requestSysId, null);
+    }
+
+    private void autoApproveCatalogItem(String ritmSysId, String requestSysId, String managerSysId) {
+        // The portal's <$1,000 policy is an explicit automatic approval rule. Resolve any
+        // approval rows created by the attached flow so its Wait for Approval action can continue.
+        List<Map<String, Object>> approvals = waitForCatalogApprovals(ritmSysId);
+        String comment = "Auto-approved under the Northstar catalog policy for requests below $1,000.";
         for (Map<String, Object> approval : approvals) {
             Object approvalId = approval.get("sys_id");
-            if (approvalId == null || "approved".equalsIgnoreCase(String.valueOf(approval.get("state")))) continue;
-            updateRecord("sysapproval_approver", String.valueOf(approvalId), Map.of(
-                    "state", "approved",
-                    "comments", "Auto-approved under the Northstar catalog policy for requests below $1,000."));
+            if (approvalId == null) continue;
+            Map<String, Object> patch = new HashMap<>();
+            if (!"approved".equalsIgnoreCase(String.valueOf(approval.get("state")))) {
+                patch.put("state", "approved");
+                patch.put("comments", comment);
+            }
+            if (managerSysId != null && approval.get("approver") instanceof Map<?, ?> appRef
+                    && "6816f79cc0a8016401c5a33be04be441".equals(String.valueOf(appRef.get("value")))) {
+                patch.put("approver", managerSysId);
+            }
+            if (!patch.isEmpty()) {
+                updateRecord("sysapproval_approver", String.valueOf(approvalId), patch);
+            }
+        }
+        if (approvals.isEmpty() && managerSysId != null) {
+            Map<String, Object> auditApproval = new HashMap<>();
+            auditApproval.put("sysapproval", ritmSysId);
+            auditApproval.put("document_id", ritmSysId);
+            auditApproval.put("source_table", "sc_req_item");
+            auditApproval.put("approver", managerSysId);
+            auditApproval.put("state", "approved");
+            auditApproval.put("comments", comment);
+            createRecord("sysapproval_approver", auditApproval);
         }
         updateRecord("sc_req_item", ritmSysId, Map.of("approval", "approved"));
         if (requestSysId != null && !requestSysId.isBlank()) {
             updateRecord("sc_request", requestSysId, Map.of("approval", "approved"));
         }
-        if (approvals.isEmpty()) {
-            log.warn("No ServiceNow approval row appeared for auto-approved catalog item {}; updated request approval fields", ritmSysId);
+        log.info("Auto-approved ServiceNow catalog item {} (approvals={})", ritmSysId, approvals.size());
+    }
+
+    private void ensureManualApprovalRecord(String ritmSysId, String requestSysId, String managerSysId) {
+        List<Map<String, Object>> approvals = waitForCatalogApprovals(ritmSysId);
+        if (approvals.isEmpty() && managerSysId != null) {
+            Map<String, Object> manualApproval = new HashMap<>();
+            manualApproval.put("sysapproval", ritmSysId);
+            manualApproval.put("document_id", ritmSysId);
+            manualApproval.put("source_table", "sc_req_item");
+            manualApproval.put("approver", managerSysId);
+            manualApproval.put("state", "requested");
+            manualApproval.put("comments", "Pending manual manager approval under the Northstar >=$1,000 policy.");
+            createRecord("sysapproval_approver", manualApproval);
         } else {
-            log.info("Auto-approved ServiceNow catalog item {} through its active approval record", ritmSysId);
+            for (Map<String, Object> approval : approvals) {
+                Object approvalId = approval.get("sys_id");
+                if (approvalId != null && managerSysId != null && approval.get("approver") instanceof Map<?, ?> appRef
+                        && "6816f79cc0a8016401c5a33be04be441".equals(String.valueOf(appRef.get("value")))) {
+                    updateRecord("sysapproval_approver", String.valueOf(approvalId), Map.of("approver", managerSysId));
+                }
+            }
         }
+        updateRecord("sc_req_item", ritmSysId, Map.of("approval", "requested"));
+        if (requestSysId != null && !requestSysId.isBlank()) {
+            updateRecord("sc_request", requestSysId, Map.of("approval", "requested"));
+        }
+    }
+
+    /**
+     * Records a manual manager approval or rejection decision against the active ServiceNow
+     * sysapproval_approver record(s) and synchronizes the parent sc_req_item / sc_request.
+     */
+    public Map<String, Object> decideApproval(String ritmSysId, boolean approve, String comment) {
+        String targetState = approve ? "approved" : "rejected";
+        String auditComment = (comment != null && !comment.isBlank())
+                ? comment.trim()
+                : (approve ? "Approved by manager in Northstar Service Hub." : "Rejected by manager in Northstar Service Hub.");
+
+        List<Map<String, Object>> ritmList = queryRecords("sc_req_item", "sys_id=" + ritmSysId, 1);
+        String resolvedRitmSysId = ritmSysId;
+        String reqSysId = null;
+        if (!ritmList.isEmpty()) {
+            if (ritmList.get(0).get("request") instanceof Map<?, ?> reqRef && reqRef.get("value") != null) {
+                reqSysId = String.valueOf(reqRef.get("value"));
+            }
+        } else {
+            // Handle case where externalId was stored as sc_request sys_id
+            reqSysId = ritmSysId;
+            List<Map<String, Object>> byReq = queryRecords("sc_req_item", "request=" + ritmSysId + "^ORDERBYsys_created_on", 10);
+            if (!byReq.isEmpty() && byReq.get(0).get("sys_id") != null) {
+                resolvedRitmSysId = String.valueOf(byReq.get(0).get("sys_id"));
+            }
+        }
+
+        List<Map<String, Object>> approvals = new ArrayList<>(
+                queryRecords("sysapproval_approver", "sysapproval=" + resolvedRitmSysId + "^source_table=sc_req_item", 20));
+        if (reqSysId != null && !reqSysId.isBlank()) {
+            approvals.addAll(queryRecords("sysapproval_approver", "sysapproval=" + reqSysId, 20));
+        }
+
+        int updatedCount = 0;
+        for (Map<String, Object> approval : approvals) {
+            Object approvalId = approval.get("sys_id");
+            String currentState = String.valueOf(approval.get("state"));
+            if (approvalId == null || targetState.equalsIgnoreCase(currentState)) continue;
+            if ("cancelled".equalsIgnoreCase(currentState) || "not_required".equalsIgnoreCase(currentState)) continue;
+            updateRecord("sysapproval_approver", String.valueOf(approvalId), Map.of(
+                    "state", targetState,
+                    "comments", auditComment));
+            updatedCount++;
+        }
+
+        if (reqSysId != null && !reqSysId.isBlank()) {
+            if (approve) {
+                updateRecord("sc_request", reqSysId, Map.of("approval", "approved"));
+            } else {
+                updateRecord("sc_request", reqSysId, Map.of(
+                        "approval", "rejected",
+                        "request_state", "closed_rejected"));
+            }
+        }
+
+        Map<String, Object> ritmUpdate = new HashMap<>();
+        ritmUpdate.put("approval", targetState);
+        ritmUpdate.put("work_notes", auditComment);
+        if (!approve) {
+            ritmUpdate.put("state", "4");
+            ritmUpdate.put("stage", "Request Cancelled");
+        }
+        updateRecord("sc_req_item", resolvedRitmSysId, ritmUpdate);
+
+        // When parent REQ approval completes, the RITM fulfillment flow may spawn a new
+        // sysapproval_approver row (e.g., requested) 1-2s later; auto-resolve it so sc_task is created.
+        if (approve) {
+            for (int attempt = 0; attempt < 8; attempt++) {
+                try { Thread.sleep(500L); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); break; }
+                List<Map<String, Object>> pendingRitmApps = queryRecords(
+                        "sysapproval_approver", "sysapproval=" + resolvedRitmSysId + "^state=requested", 20);
+                if (!pendingRitmApps.isEmpty()) {
+                    for (Map<String, Object> approval : pendingRitmApps) {
+                        Object approvalId = approval.get("sys_id");
+                        if (approvalId != null) {
+                            updateRecord("sysapproval_approver", String.valueOf(approvalId), Map.of(
+                                    "state", "approved",
+                                    "comments", auditComment));
+                            updatedCount++;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("ritmSysId", ritmSysId);
+        result.put("decision", targetState);
+        result.put("approvalsUpdated", updatedCount);
+        return result;
     }
 
     /**

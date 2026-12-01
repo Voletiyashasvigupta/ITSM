@@ -46,7 +46,7 @@ public class BootstrapAdmin implements ApplicationRunner {
             @Value("${bootstrap.admin.username:admin}") String username,
             @Value("${bootstrap.admin.email:}") String email,
             @Value("${bootstrap.admin.password:}") String password,
-            @Value("${bootstrap.admin.full-name:Northstar Administrator}") String name) {
+            @Value("${bootstrap.admin.full-name:Jordan Hayes}") String name) {
         this.users = users;
         this.passwords = passwords;
         this.username = (username != null && !username.isBlank()) ? username.trim().toLowerCase() : "admin";

@@ -655,6 +655,20 @@ export default function AuthScreen() {
                     borderColor: username === 'emily.watson' ? '#7dd3fc' : '#e2e8f0',
                   }}
                 />
+                <Chip
+                  label="📦 liam.carter (Asset Manager)"
+                  onClick={() => fillQuickCredentials('liam.carter', 'NorthstarLocal2026!')}
+                  clickable
+                  size="small"
+                  sx={{
+                    fontWeight: 700,
+                    fontSize: 11,
+                    bgcolor: username === 'liam.carter' ? '#e0f2fe' : '#ffffff',
+                    color: username === 'liam.carter' ? '#0284c7' : '#334155',
+                    border: '1px solid',
+                    borderColor: username === 'liam.carter' ? '#7dd3fc' : '#e2e8f0',
+                  }}
+                />
               </div>
             </div>
           )}
