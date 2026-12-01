@@ -39,6 +39,7 @@ export type LiventoTab =
   | 'Changes'
   | 'Problems'
   | 'ServiceNow Sync'
+  | 'User Access'
 
 export interface LiventoNavbarProps {
   activeTab: string
@@ -103,6 +104,7 @@ export const LiventoNavbar: React.FC<LiventoNavbarProps> = ({
     { key: 'Changes', label: 'Changes' },
     { key: 'Problems', label: 'Problems' },
     { key: 'ServiceNow Sync', label: 'ServiceNow Sync' },
+    ...(user?.role === 'MANAGER_ADMIN' ? [{ key: 'User Access', label: 'User Access' }] : []),
   ]
 
   const initials = user?.fullName
@@ -648,6 +650,17 @@ export const LiventoNavbar: React.FC<LiventoNavbarProps> = ({
                 </Typography>
               </Box>
               <Divider />
+              {user.role === 'MANAGER_ADMIN' && (
+                <MenuItem
+                  onClick={() => {
+                    setProfileAnchor(null)
+                    onTabChange('User Access')
+                  }}
+                  sx={{ borderRadius: 2, fontSize: 12.5 }}
+                >
+                  User access &amp; roles
+                </MenuItem>
+              )}
               {user.role === 'MANAGER_ADMIN' && onTestAsUser && (
                 <MenuItem
                   onClick={() => {

@@ -14,5 +14,7 @@ public record IncidentStatusInput(
     String assignedTo,
     String impact,
     String urgency,
-    String priority
+    String priority,
+    String closeCode,
+    String closeNotes
 ) {}

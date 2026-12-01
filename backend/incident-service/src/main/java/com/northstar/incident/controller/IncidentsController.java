@@ -124,7 +124,17 @@ public class IncidentsController {
     @PatchMapping("/{id}/status")
     public Object update(@PathVariable("id") UUID id, @AuthenticationPrincipal Jwt jwt,
             @Valid @RequestBody IncidentStatusInput input) {
-        return incidents.update(id, jwt.getSubject(), hasSupportRole(jwt), input);
+        String actorName = jwt.getClaimAsString("name");
+        String actorUsername = jwt.getClaimAsString("username");
+        String actorEmail = jwt.getClaimAsString("email");
+        String actorDisplay = (actorName != null && !actorName.isBlank()) ? actorName : jwt.getSubject();
+        return incidents.update(id, actorDisplay, hasSupportRole(jwt),
+                java.util.List.of(
+                        jwt.getSubject(),
+                        actorName != null ? actorName : "",
+                        actorUsername != null ? actorUsername : "",
+                        actorEmail != null ? actorEmail : ""),
+                input);
     }
 
     /**

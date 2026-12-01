@@ -152,6 +152,9 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
     if (active === 'ServiceNow Sync') {
       return 'ServiceNow Sync'
     }
+    if (active === 'User access' || active === 'User Access') {
+      return 'User Access'
+    }
     return active
   }
 

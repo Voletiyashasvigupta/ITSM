@@ -20,6 +20,8 @@ export interface IncidentItem {
   priority?: string
   status: string
   caller?: string
+  assignedTo?: string
+  assignmentGroup?: string | null
   category?: string
   createdAt?: string
   urgency?: string
@@ -49,14 +51,29 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
   const [form, setForm] = useState({
     short_description: '',
     description: '',
-    category: 'Core Banking',
+    category: 'Hardware',
     urgency: '2 - Medium',
     impact: '2 - Medium',
     priority: '3 - Moderate',
-    assignment_group: 'b03a23ce2fbc17107528118a6fa4e371', // Service Desk Tier 1
     caller_id: 'System Administrator',
     comments: '',
   })
+
+  const autoAssignedTarget = (() => {
+    if (form.impact.startsWith('1') && form.urgency.startsWith('1')) {
+      return 'Incident Management (Incident Manager)'
+    }
+    switch (form.category) {
+      case 'Hardware':
+        return 'Hardware Support Specialist (Daniel Hayes)'
+      case 'Database':
+        return 'Core Banking DBA (Neha Kulkarni)'
+      case 'Network':
+        return 'Network Operations Lead (Rohan Mehta)'
+      default:
+        return 'Service Desk Tier 1 (Aarav Sharma)'
+    }
+  })()
 
   const openCount = incidents.filter((i) => !['RESOLVED', 'CLOSED'].includes(i.status?.toUpperCase() || '')).length
   const p1Count = incidents.filter(
@@ -132,7 +149,6 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
           urgency: form.urgency.slice(0, 1),
           impact: form.impact.slice(0, 1),
           priority: form.priority.slice(0, 1),
-          assignment_group: form.assignment_group,
           caller_id: form.caller_id,
           comments: form.comments,
         })
@@ -141,11 +157,10 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
       setForm({
         short_description: '',
         description: '',
-        category: 'Core Banking',
+        category: 'Hardware',
         urgency: '2 - Medium',
         impact: '2 - Medium',
         priority: '3 - Moderate',
-        assignment_group: 'b03a23ce2fbc17107528118a6fa4e371',
         caller_id: 'System Administrator',
         comments: '',
       })
@@ -369,12 +384,42 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
                       </td>
 
                       <td>
-                        <div className="livento-avatar-stack">
-                          <div className="livento-stack-item">DH</div>
-                          <div className="livento-stack-item" style={{ background: '#0284c7' }}>
-                            SC
-                          </div>
-                        </div>
+                        {(() => {
+                          const assigneeName = inc.assignedTo?.trim()
+                          const groupName = inc.assignmentGroup?.trim()
+                          const displayLabel = assigneeName || groupName || 'Pending Triage'
+                          const initials = displayLabel
+                            .split(/\s+/)
+                            .filter(Boolean)
+                            .slice(0, 2)
+                            .map((part) => part[0]?.toUpperCase() || '')
+                            .join('') || 'NA'
+                          return (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <div
+                                className="livento-stack-item"
+                                style={{
+                                  marginLeft: 0,
+                                  background: assigneeName ? '#0284c7' : '#64748b',
+                                  flexShrink: 0,
+                                }}
+                                title={groupName ? `${displayLabel} (${groupName})` : displayLabel}
+                              >
+                                {initials}
+                              </div>
+                              <div style={{ lineHeight: 1.25 }}>
+                                <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                                  {assigneeName || 'Unassigned'}
+                                </div>
+                                {groupName && (
+                                  <div style={{ fontSize: 10.5, color: '#64748b' }}>
+                                    {groupName}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )
+                        })()}
                       </td>
 
                       <td>
@@ -522,12 +567,12 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
                   onChange={(e) => setForm({ ...form, category: e.target.value })}
                   style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
                 >
-                  <option value="Core Banking">Core Banking</option>
+                  <option value="Hardware">Hardware</option>
                   <option value="Database">Database</option>
                   <option value="Network">Network</option>
-                  <option value="Hardware">Hardware</option>
                   <option value="Software">Software</option>
                   <option value="Inquiry / Help">Inquiry / Help</option>
+                  <option value="Password Reset">Password Reset</option>
                 </select>
               </div>
 
@@ -565,18 +610,22 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
-                  Assignment Group
+                  Auto-Assigned Team &amp; Engineer
                 </label>
-                <select
-                  value={form.assignment_group}
-                  onChange={(e) => setForm({ ...form, assignment_group: e.target.value })}
-                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                <div
+                  style={{
+                    width: '100%',
+                    padding: '0.55rem 0.85rem',
+                    borderRadius: '12px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '0.85rem',
+                    background: '#f8fafc',
+                    color: '#0f172a',
+                    fontWeight: 600,
+                  }}
                 >
-                  <option value="b03a23ce2fbc17107528118a6fa4e371">Service Desk Tier 1</option>
-                  <option value="a23a63ce2fbc17107528118a6fa4e34a">Core Banking DBA</option>
-                  <option value="653a23ce2fbc17107528118a6fa4e3b0">Network Operations Lead</option>
-                  <option value="4a3a63ce2fbc17107528118a6fa4e326">Hardware Support Specialist</option>
-                </select>
+                  {autoAssignedTarget}
+                </div>
               </div>
 
               <div>

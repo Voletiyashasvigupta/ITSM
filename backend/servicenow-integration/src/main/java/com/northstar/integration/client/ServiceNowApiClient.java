@@ -155,16 +155,50 @@ public class ServiceNowApiClient {
     }
 
     /**
+     * Updates an incident in ServiceNow (supplying mandatory resolution fields for Resolved/Closed states)
+     * and returns the updated record with normalized reference display values.
+     */
+    public Map<String, Object> updateIncidentWithDisplayValues(String sysId, Map<String, Object> payload) {
+        Map<String, Object> updatePayload = new HashMap<>(payload != null ? payload : Collections.emptyMap());
+        String state = updatePayload.get("state") != null ? String.valueOf(updatePayload.get("state")).trim()
+                : (updatePayload.get("incident_state") != null ? String.valueOf(updatePayload.get("incident_state")).trim() : "");
+        if ("6".equals(state) || "7".equals(state)) {
+            if (!updatePayload.containsKey("close_code") || String.valueOf(updatePayload.get("close_code")).isBlank()) {
+                updatePayload.put("close_code", "Solution provided");
+            }
+            if (!updatePayload.containsKey("close_notes") || String.valueOf(updatePayload.get("close_notes")).isBlank()) {
+                updatePayload.put("close_notes", "Resolved via Northstar Service Hub by assigned engineer.");
+            }
+        }
+        updateRecord("incident", sysId, updatePayload);
+        return getIncidentWithDisplayValues(sysId);
+    }
+
+    /**
      * Retrieves an existing record from ServiceNow by table and sys_id.
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> getRecord(String table, String sysId) {
+        return getRecord(table, sysId, false);
+    }
+
+    /**
+     * Retrieves an incident record with display values preserved for reference fields.
+     */
+    public Map<String, Object> getIncidentWithDisplayValues(String sysId) {
+        return normalizeDisplayRecord(getRecord("incident", sysId, true));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> getRecord(String table, String sysId, boolean includeDisplayValues) {
         requireConfiguration();
         return circuitBreakers.create("serviceNow").run(
                 () -> {
                     String authHeader = buildAuthorizationHeader();
+                    String uri = properties.baseUrl() + "/api/now/table/" + table + "/" + sysId
+                            + (includeDisplayValues ? "?sysparm_display_value=all" : "");
                     Map<String, Object> body = restClient.get()
-                            .uri(properties.baseUrl() + "/api/now/table/" + table + "/" + sysId)
+                            .uri(uri)
                             .headers(headers -> headers.set("Authorization", authHeader))
                             .retrieve()
                             .body(new ParameterizedTypeReference<Map<String, Object>>() {});
@@ -211,13 +245,29 @@ public class ServiceNowApiClient {
     /**
      * Queries a list of records from any ServiceNow table with query filters and limit.
      */
-    @SuppressWarnings("unchecked")
     public List<Map<String, Object>> queryRecords(String table, String query, int limit) {
+        return queryRecords(table, query, limit, false);
+    }
+
+    /**
+     * Queries incident records with display values preserved on reference fields (assigned_to, assignment_group, caller_id).
+     */
+    public List<Map<String, Object>> queryIncidentsWithDisplayValues(String query, int limit) {
+        return queryRecords("incident", query, limit, true).stream()
+                .map(ServiceNowApiClient::normalizeDisplayRecord)
+                .toList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> queryRecords(String table, String query, int limit, boolean includeDisplayValues) {
         requireConfiguration();
         return circuitBreakers.create("serviceNow").run(
                 () -> {
                     String authHeader = buildAuthorizationHeader();
                     String uri = properties.baseUrl() + "/api/now/table/" + table + "?sysparm_limit=" + limit;
+                    if (includeDisplayValues) {
+                        uri += "&sysparm_display_value=all";
+                    }
                     if (query != null && !query.isBlank()) {
                         uri += "&sysparm_query=" + query;
                     }
@@ -235,6 +285,43 @@ public class ServiceNowApiClient {
                     log.error("ServiceNow {} query failed: {}", table, failure.getMessage());
                     return Collections.emptyList();
                 });
+    }
+
+    private static final Set<String> REFERENCE_FIELDS = Set.of(
+            "assigned_to", "assignment_group", "caller_id", "business_service",
+            "service_offering", "parent", "opened_by", "resolved_by", "closed_by");
+
+    private static final Set<String> DISPLAY_CHOICE_FIELDS = Set.of(
+            "category", "subcategory", "contact_type");
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> normalizeDisplayRecord(Map<String, Object> raw) {
+        if (raw == null) return null;
+        Map<String, Object> normalized = new HashMap<>();
+        for (Map.Entry<String, Object> entry : raw.entrySet()) {
+            String key = entry.getKey();
+            Object val = entry.getValue();
+            if (val instanceof Map<?, ?> pair && (pair.containsKey("value") || pair.containsKey("display_value"))) {
+                Object rawValue = pair.get("value");
+                Object dispValue = pair.get("display_value");
+                if (REFERENCE_FIELDS.contains(key)) {
+                    Map<String, Object> ref = new HashMap<>();
+                    ref.put("value", rawValue != null ? String.valueOf(rawValue) : "");
+                    ref.put("display_value", dispValue != null ? String.valueOf(dispValue) : "");
+                    normalized.put(key, ref);
+                } else if (DISPLAY_CHOICE_FIELDS.contains(key)) {
+                    String chosen = (dispValue != null && !String.valueOf(dispValue).isBlank())
+                            ? String.valueOf(dispValue)
+                            : (rawValue != null ? String.valueOf(rawValue) : "");
+                    normalized.put(key, chosen);
+                } else {
+                    normalized.put(key, rawValue != null ? String.valueOf(rawValue) : "");
+                }
+            } else {
+                normalized.put(key, val);
+            }
+        }
+        return normalized;
     }
 
     /**
@@ -277,9 +364,9 @@ public class ServiceNowApiClient {
             }
         }
         Map<String, Object> incidentPayload = new HashMap<>(payload);
-        if (!incidentPayload.containsKey("assignment_group") || incidentPayload.get("assignment_group") == null) {
-            // Default to Incident Management group (sys_id: 12a586cd0bb23200ecfd818393673a30)
-            incidentPayload.put("assignment_group", "12a586cd0bb23200ecfd818393673a30");
+        if (incidentPayload.get("assignment_group") != null
+                && String.valueOf(incidentPayload.get("assignment_group")).isBlank()) {
+            incidentPayload.remove("assignment_group");
         }
         return createRecord("incident", incidentPayload);
     }

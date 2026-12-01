@@ -35,7 +35,7 @@ public class IncidentProxyController {
      */
     @GetMapping
     public List<Map<String, Object>> listIncidents(@RequestParam(value = "limit", defaultValue = "50") int limit) {
-        return client.queryRecords("incident", "ORDERBYDESCsys_created_on", limit);
+        return client.queryIncidentsWithDisplayValues("ORDERBYDESCsys_created_on", limit);
     }
 
     /**
@@ -51,7 +51,7 @@ public class IncidentProxyController {
      */
     @GetMapping("/{sysId}")
     public Map<String, Object> getIncident(@PathVariable("sysId") String sysId) {
-        return client.getRecord("incident", sysId);
+        return client.getIncidentWithDisplayValues(sysId);
     }
 
     /**
@@ -59,6 +59,6 @@ public class IncidentProxyController {
      */
     @PatchMapping("/{sysId}")
     public Map<String, Object> updateIncident(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
-        return client.updateRecord("incident", sysId, payload);
+        return client.updateIncidentWithDisplayValues(sysId, payload);
     }
 }

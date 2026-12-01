@@ -27,6 +27,8 @@ export interface LiventoDashboardProps {
     priority?: string
     status: string
     caller?: string
+    assignedTo?: string
+    assignmentGroup?: string | null
     category?: string
     createdAt?: string
   }>
@@ -106,17 +108,23 @@ export const LiventoDashboard: React.FC<LiventoDashboardProps> = ({
 
   // Filtered queue items
   const combinedQueue = [
-    ...incidentsList.map((inc) => ({
-      type: 'incident' as const,
-      id: inc.id,
-      ticketNumber: inc.incidentNumber || `INC00${inc.id.slice(0, 5)}`,
-      title: inc.shortDescription || inc.title || 'System Alert',
-      category: inc.category || 'Database',
-      priority: inc.priority || 'P2 - High',
-      caller: inc.caller || 'System Operator',
-      status: inc.status || 'SYNCED',
-      assignees: ['DH', 'SC', 'AK'],
-    })),
+    ...incidentsList.map((inc) => {
+      const label = (inc.assignedTo || inc.assignmentGroup || '').trim()
+      const initials = label
+        ? label.split(/\s+/).filter(Boolean).slice(0, 2).map((p: string) => p[0]?.toUpperCase() || '').join('')
+        : '--'
+      return {
+        type: 'incident' as const,
+        id: inc.id,
+        ticketNumber: inc.incidentNumber || `INC00${inc.id.slice(0, 5)}`,
+        title: inc.shortDescription || inc.title || 'System Alert',
+        category: inc.category || 'Database',
+        priority: inc.priority || 'P2 - High',
+        caller: inc.caller || 'System Operator',
+        status: inc.status || 'SYNCED',
+        assignees: [initials || '--'],
+      }
+    }),
     ...requestsList.map((req) => ({
       type: 'request' as const,
       id: req.id,

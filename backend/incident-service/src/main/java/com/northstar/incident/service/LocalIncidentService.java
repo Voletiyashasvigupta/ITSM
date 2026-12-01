@@ -92,7 +92,11 @@ public interface LocalIncidentService {
      * @param input Updated status and assignment.
      * @return Updated IncidentResponse.
      */
-    IncidentResponse update(UUID id, String actor, boolean support, IncidentStatusInput input);
+    default IncidentResponse update(UUID id, String actor, boolean support, IncidentStatusInput input) {
+        return update(id, actor, support, List.of(actor != null ? actor : ""), input);
+    }
+
+    IncidentResponse update(UUID id, String actor, boolean support, List<String> actorIdentities, IncidentStatusInput input);
 
     /**
      * Appends a comment to an incident.
@@ -173,6 +177,9 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
         IncidentEntity duplicateParent = findExactOpenDuplicate(input.category(), input.service(), shortDesc);
         boolean majorIncident = priority.startsWith("1");
         String routedGroup = majorIncident ? "Incident Management" : routeIncidentGroup(input.category());
+        String routedAssignee = (input.assignedTo() != null && !input.assignedTo().isBlank())
+                ? input.assignedTo().trim()
+                : routedAssigneeName(input.category(), majorIncident);
 
         // Attempt live synchronization with external ServiceNow Cloud instance
         String externalId = null;
@@ -191,7 +198,8 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
             snPayload.put("caller_id", caller);
             snPayload.put("correlation_id", correlationId);
             snPayload.put("assignment_group", routedGroupId(input.category(), majorIncident));
-            if (majorIncident) snPayload.put("work_notes", "[AUTO-ESCALATION] P1 major incident detected. Routed to Incident Management for immediate response.");
+            snPayload.put("assigned_to", routedAssigneeId(input.category(), majorIncident));
+            if (majorIncident) snPayload.put("work_notes", "[AUTO-TRIAGE] P1 Major Outage detected. Escalated to on-call team.");
             if (duplicateParent != null && duplicateParent.getExternalId() != null) {
                 snPayload.put("parent", duplicateParent.getExternalId());
             }
@@ -222,7 +230,7 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
                 impact,
                 urgency,
                 priority,
-                input.assignedTo(),
+                routedAssignee,
                 shortDesc,
                 desc,
                 actor
@@ -410,11 +418,25 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
 
     @Override
     @Transactional
-    public IncidentResponse update(UUID id, String actor, boolean support, IncidentStatusInput input) {
-        if (!support) {
+    public IncidentResponse update(UUID id, String actor, boolean support, List<String> actorIdentities, IncidentStatusInput input) {
+        IncidentEntity incident = find(id);
+
+        String assignedName = incident.getAssignedTo() != null ? incident.getAssignedTo().trim() : "";
+        String assignedId = incident.getAssigneeId() != null ? incident.getAssigneeId().trim() : "";
+        boolean hasAssignee = !assignedName.isBlank() || !assignedId.isBlank();
+        boolean isAssignee = actorIdentities != null && actorIdentities.stream()
+                .filter(java.util.Objects::nonNull)
+                .map(String::trim)
+                .filter(s -> !s.isBlank())
+                .anyMatch(idVal -> idVal.equalsIgnoreCase(assignedName) || idVal.equalsIgnoreCase(assignedId));
+
+        if (hasAssignee && !isAssignee) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Only the assigned person (" + (!assignedName.isBlank() ? assignedName : assignedId) + ") can change this incident's state");
+        }
+        if (!hasAssignee && !support) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Support role required");
         }
-        IncidentEntity incident = find(id);
 
         String newState = input.state() != null ? input.state() : input.status();
         if (newState != null && !newState.isBlank()) {
@@ -434,6 +456,12 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
                     String mappedSnState = mapLocalStateToServiceNow(newState);
                     snUpdate.put("incident_state", mappedSnState);
                     snUpdate.put("state", mappedSnState);
+                    if ("6".equals(mappedSnState) || "7".equals(mappedSnState)) {
+                        snUpdate.put("close_code", (input.closeCode() != null && !input.closeCode().isBlank())
+                                ? input.closeCode().trim() : "Solution provided");
+                        snUpdate.put("close_notes", (input.closeNotes() != null && !input.closeNotes().isBlank())
+                                ? input.closeNotes().trim() : "Resolved by " + actor + " via Northstar Service Hub");
+                    }
                 }
                 snUpdate.put("work_notes", "Status updated to " + incident.getState() + " by " + actor + " in Service Hub");
                 serviceNowClient.updateIncident(incident.getExternalId(), snUpdate);
@@ -472,23 +500,45 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
     }
 
     private static String routeIncidentGroup(String category) {
-        if (category == null) return "Incident Management";
+        if (category == null) return "Service Desk Tier 1";
         return switch (category.trim().toLowerCase(java.util.Locale.ROOT)) {
             case "network" -> "Network Operations Lead";
             case "database" -> "Core Banking DBA";
             case "hardware" -> "Hardware Support Specialist";
-            default -> "Incident Management";
+            default -> "Service Desk Tier 1";
         };
     }
 
     private static String routedGroupId(String category, boolean majorIncident) {
         if (majorIncident) return "12a586cd0bb23200ecfd818393673a30";
-        if (category == null) return "12a586cd0bb23200ecfd818393673a30";
+        if (category == null) return "b03a23ce2fbc17107528118a6fa4e371";
         return switch (category.trim().toLowerCase(java.util.Locale.ROOT)) {
             case "network" -> "653a23ce2fbc17107528118a6fa4e3b0";
             case "database" -> "a23a63ce2fbc17107528118a6fa4e34a";
             case "hardware" -> "4a3a63ce2fbc17107528118a6fa4e326";
-            default -> "12a586cd0bb23200ecfd818393673a30";
+            default -> "b03a23ce2fbc17107528118a6fa4e371";
+        };
+    }
+
+    private static String routedAssigneeName(String category, boolean majorIncident) {
+        if (majorIncident) return "Incident Manager";
+        if (category == null) return "Aarav Sharma";
+        return switch (category.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "network" -> "Rohan Mehta";
+            case "database" -> "Neha Kulkarni";
+            case "hardware" -> "Daniel Hayes";
+            default -> "Aarav Sharma";
+        };
+    }
+
+    private static String routedAssigneeId(String category, boolean majorIncident) {
+        if (majorIncident) return "63b4c2cd0bb23200ecfd818393673a95";
+        if (category == null) return "dad7ed032ff4db107528118a6fa4e3a7";
+        return switch (category.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "network" -> "4cd72d032ff4db107528118a6fa4e30a";
+            case "database" -> "c6c729032ff4db107528118a6fa4e3dd";
+            case "hardware" -> "bfb7a5032ff4db107528118a6fa4e329";
+            default -> "dad7ed032ff4db107528118a6fa4e3a7";
         };
     }
 

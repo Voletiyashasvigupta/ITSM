@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Avatar, Badge, Box, Button, ButtonBase, Chip, Divider, FormControl, IconButton, InputLabel, Alert, CircularProgress,
   Dialog, DialogActions, DialogContent, DialogTitle, List, ListItemIcon, ListItemText, Menu, MenuItem, Paper, Select,
-  TextField, Typography,
+  Step, StepLabel, Stepper, TextField, Typography,
 } from '@mui/material'
 import DashboardRounded from '@mui/icons-material/DashboardRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
@@ -342,6 +342,10 @@ export default function App() {
   const [changesList, setChangesList] = useState<any[]>([])
   const [changesCount, setChangesCount] = useState<number>(0)
   const [incidentComment, setIncidentComment] = useState('')
+  const [incidentStateBusy, setIncidentStateBusy] = useState(false)
+  const [incidentResolveTarget, setIncidentResolveTarget] = useState<'Resolved' | 'Closed' | null>(null)
+  const [incidentCloseCode, setIncidentCloseCode] = useState('Solution provided')
+  const [incidentCloseNotes, setIncidentCloseNotes] = useState('')
   const [incidentFormOpen, setIncidentFormOpen] = useState(false)
   const [incidentForm, setIncidentForm] = useState(initialIncidentForm)
   const [incidentSearchQuery, setIncidentSearchQuery] = useState('')
@@ -601,6 +605,21 @@ export default function App() {
     }
   }, [active])
 
+  useEffect(() => {
+    if (active !== 'Incident Detail' || !incidentDetail?.incident.id) return
+    const targetId = incidentDetail.incident.id
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadIncidentDetail(targetId)
+          .then((fresh) => {
+            setIncidentDetail((prev) => (prev?.incident.id === targetId ? fresh : prev))
+          })
+          .catch(() => {})
+      }
+    }, 10000)
+    return () => window.clearInterval(timer)
+  }, [active, incidentDetail?.incident.id])
+
   function handleGlobalBack() {
     if (selectedService) {
       setSelectedService(null)
@@ -705,6 +724,8 @@ export default function App() {
       if (snIncidentsRes && snIncidentsRes.ok) {
         const incList = await snIncidentsRes.json()
         if (Array.isArray(incList) && incList.length > 0) {
+          const refText = (field: any) =>
+            typeof field === 'object' && field !== null ? (field.display_value || field.value || '') : (field || '')
           setIncidentRows(incList.map((i: any) => ({
             id: i.sys_id,
             incidentNumber: i.number,
@@ -712,10 +733,12 @@ export default function App() {
             shortDescription: i.short_description || i.description || 'Incident',
             description: i.description || '',
             priority: i.priority === '1' ? '1 - Critical' : i.priority === '2' ? '2 - High' : i.priority === '3' ? '3 - Moderate' : '4 - Low',
-            status: i.state === '1' ? 'NEW' : i.state === '2' ? 'IN_PROGRESS' : i.state === '3' ? 'ON_HOLD' : i.state === '6' ? 'RESOLVED' : i.state === '7' ? 'CLOSED' : 'ACTIVE',
-            caller: typeof i.caller_id === 'object' ? i.caller_id?.display_value : (i.caller_id || 'System Administrator'),
-            reporterId: typeof i.caller_id === 'object' ? i.caller_id?.display_value : (i.caller_id || 'System Administrator'),
-            category: i.category || 'Software',
+            status: i.state === '1' ? 'NEW' : i.state === '2' ? 'IN_PROGRESS' : i.state === '3' ? 'ON_HOLD' : i.state === '6' ? 'RESOLVED' : i.state === '7' ? 'CLOSED' : i.state === '8' ? 'CANCELED' : 'ACTIVE',
+            caller: refText(i.caller_id) || 'System Administrator',
+            reporterId: refText(i.caller_id) || 'System Administrator',
+            assignedTo: refText(i.assigned_to) || undefined,
+            assignmentGroup: refText(i.assignment_group) || undefined,
+            category: refText(i.category) || 'Software',
             createdAt: i.sys_created_on || new Date().toISOString(),
             updatedAt: i.sys_updated_on || i.sys_created_on || new Date().toISOString(),
           })))
@@ -871,10 +894,12 @@ export default function App() {
 
   const handleNewIncident = async (payload: any): Promise<boolean> => {
     try {
+      const cleanPayload = { ...payload }
+      if (!cleanPayload.assignment_group) delete cleanPayload.assignment_group
       const res = await apiFetch('/api/integration/incidents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(cleanPayload),
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
@@ -883,6 +908,7 @@ export default function App() {
       const data = await res.json()
       setToast(`Incident ${data.number || 'INC'} successfully created in ServiceNow!`)
       await loadWorkspace()
+      window.setTimeout(() => { void loadWorkspace() }, 2500)
       return true
     } catch (err: any) {
       setToast(err.message || 'Failed to submit Incident.')
@@ -1619,7 +1645,9 @@ export default function App() {
         serviceOffering: value(raw.service_offering), channel: value(raw.contact_type), impact: value(raw.impact), urgency: value(raw.urgency),
         parentIncidentId: value(raw.parent), parentIncidentNumber: value(raw.parent),
         priority: priority ? `${priority} - ${({ '1': 'Critical', '2': 'High', '3': 'Moderate', '4': 'Low' } as Record<string, string>)[String(priority)] || 'Low'}` : '',
-        assignmentGroup: value(raw.assignment_group), assignedTo: value(raw.assigned_to), createdAt: value(raw.sys_created_on) || new Date().toISOString(),
+        assignmentGroup: value(raw.assignment_group), assignedTo: value(raw.assigned_to),
+        assigneeId: typeof raw.assigned_to === 'object' && raw.assigned_to !== null ? (raw.assigned_to.value || '') : '',
+        createdAt: value(raw.sys_created_on) || new Date().toISOString(),
         updatedAt: value(raw.sys_updated_on) || new Date().toISOString(),
       } as IncidentRecord, comments: [] }
     }
@@ -1631,23 +1659,123 @@ export default function App() {
   }
 
   /**
-   * Adds an internal comment or public work note to the active incident (POST /api/incidents/{id}/comments).
+   * Adds an internal comment or public work note to the active incident (POST /api/incidents/{id}/comments or PATCH /api/integration/incidents/{id}).
    */
   async function addIncidentComment() {
     if (!incidentDetail || !incidentComment.trim()) return
-    const response = await apiFetch(`/api/incidents/${incidentDetail.incident.id}/comments`,{method:'POST',body:JSON.stringify({comment:incidentComment})})
+    const id = incidentDetail.incident.id
+    if (/^[0-9a-f]{32}$/i.test(id)) {
+      const response = await apiFetch(`/api/integration/incidents/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ work_notes: `${user?.fullName || user?.email || 'Portal User'}: ${incidentComment.trim()}` }),
+      })
+      if (!response.ok) { setToast('Comment could not be saved.'); return }
+      setIncidentComment('')
+      setToast('Work note added in ServiceNow.')
+      await openIncident(id)
+      return
+    }
+    const response = await apiFetch(`/api/incidents/${id}/comments`,{method:'POST',body:JSON.stringify({comment:incidentComment})})
     if (!response.ok) { setToast('Comment could not be saved.'); return }
-    setIncidentComment(''); await openIncident(incidentDetail.incident.id)
+    setIncidentComment(''); await openIncident(id)
   }
 
-  /**
-   * Updates an incident's lifecycle status (PATCH /api/incidents/{id}/status) (Manager/Admin only).
-   */
-  async function updateIncidentStatus(status: string) {
+  function isAssignedEngineer(inc?: IncidentRecord | null): boolean {
+    if (!user || !inc) return false
+    const assigneeName = (inc.assignedTo || '').trim().toLowerCase()
+    const assigneeSysId = (inc.assigneeId || '').trim().toLowerCase()
+    const userCandidates = [user.fullName, user.username, user.email]
+      .filter(Boolean)
+      .map((v) => v!.trim().toLowerCase())
+    const idCandidates = [user.id, (user as any).servicenowSysId]
+      .filter(Boolean)
+      .map((v) => String(v).trim().toLowerCase())
+    if (assigneeName && userCandidates.includes(assigneeName)) return true
+    if (assigneeSysId && (idCandidates.includes(assigneeSysId) || userCandidates.includes(assigneeSysId))) return true
+    return false
+  }
+
+  async function advanceIncidentState(targetState: string, closeCode?: string, closeNotes?: string) {
     if (!incidentDetail) return
-    const response = await apiFetch(`/api/incidents/${incidentDetail.incident.id}/status`,{method:'PATCH',body:JSON.stringify({status})})
-    if (!response.ok) { setToast('Incident status could not be updated.'); return }
-    await openIncident(incidentDetail.incident.id); await loadWorkspace()
+    const inc = incidentDetail.incident
+    if (!isAssignedEngineer(inc)) {
+      setToast(`Only the assigned engineer (${inc.assignedTo || 'Unassigned'}) can update this incident's state.`)
+      return
+    }
+    const id = inc.id
+    const snStateMap: Record<string, string> = {
+      New: '1',
+      'In Progress': '2',
+      'On Hold': '3',
+      Resolved: '6',
+      Closed: '7',
+      Canceled: '8',
+    }
+    const snState = snStateMap[targetState] || '2'
+    const actorLabel = user?.fullName || user?.username || user?.email || 'Assigned Engineer'
+    setIncidentStateBusy(true)
+    try {
+      if (/^[0-9a-f]{32}$/i.test(id)) {
+        const body: Record<string, string> = {
+          state: snState,
+          incident_state: snState,
+          work_notes: `[PORTAL] State changed to ${targetState} by ${actorLabel}.`,
+        }
+        if (snState === '6' || snState === '7') {
+          body.close_code = (closeCode || incidentCloseCode || 'Solution provided').trim()
+          body.close_notes = (closeNotes || incidentCloseNotes || `Resolved by ${actorLabel} via Service Hub.`).trim()
+        }
+        const response = await apiFetch(`/api/integration/incidents/${id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+        if (!response.ok) {
+          const err = await response.json().catch(() => ({}))
+          throw new Error(err.message || 'Could not update incident state in ServiceNow.')
+        }
+      } else {
+        const response = await apiFetch(`/api/incidents/${id}/status`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            status: targetState,
+            state: targetState,
+            closeCode: closeCode || incidentCloseCode,
+            closeNotes: closeNotes || incidentCloseNotes,
+          }),
+        })
+        if (!response.ok) {
+          const err = await response.json().catch(() => ({}))
+          throw new Error(err.message || 'Could not update incident state.')
+        }
+      }
+      setIncidentResolveTarget(null)
+      setIncidentCloseNotes('')
+      const refreshed = await loadIncidentDetail(id)
+      setIncidentDetail(refreshed)
+      void loadWorkspace()
+      if (targetState === 'Resolved') {
+        setToast(`Incident ${inc.incidentNumber || ''} moved to Resolved. ServiceNow workflow is auto-closing it.`)
+        const refreshFromServiceNow = () => {
+          void loadIncidentDetail(id)
+            .then((latest) => {
+              setIncidentDetail((prev) => (prev?.incident.id === id ? latest : prev))
+              void loadWorkspace()
+            })
+            .catch(() => {})
+        }
+        window.setTimeout(refreshFromServiceNow, 3000)
+        window.setTimeout(refreshFromServiceNow, 6500)
+      } else {
+        setToast(`Incident ${inc.incidentNumber || ''} moved to ${targetState} and synced with ServiceNow.`)
+      }
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Incident state could not be updated.')
+    } finally {
+      setIncidentStateBusy(false)
+    }
   }
 
   return (
@@ -1662,6 +1790,7 @@ export default function App() {
         else if (page === 'Changes') { setSelectedService(null); setRequestFields({}); setActive('Changes'); navigate(isManagerAdmin ? '/manage/changes' : '/changes') }
         else if (page === 'Problems') { setSelectedService(null); setRequestFields({}); setActive('Problems'); navigate(isManagerAdmin ? '/manage/problems' : '/problems') }
         else if (page === 'ServiceNow Sync') { setSelectedService(null); setRequestFields({}); setActive('ServiceNow Sync'); navigate('/servicenow') }
+        else if (page === 'User Access' || page === 'User access') { setSelectedService(null); setRequestFields({}); setActive('User access'); navigate('/access') }
         else if (page === 'Dashboard') { setSelectedService(null); setRequestFields({}); setActive(isManagerAdmin ? 'Admin dashboard' : 'Dashboard'); navigate('/') }
         else { setSelectedService(null); setRequestFields({}); setActive(page) }
       }}
@@ -1729,7 +1858,7 @@ export default function App() {
               <Typography variant="h4" className="page-title">{title}</Typography>
               <Typography className="page-subtitle">{selectedService ? 'Complete the details below so the right team can handle your request.' : active === 'Overview' ? 'Your internal banking services, requests, and approvals.' : `Manage your ${active.toLowerCase()} in one place.`}</Typography>
             </Box>
-            {!selectedService && !['User access', 'Approvals', 'Incidents', 'Settings'].includes(active) && (
+            {!selectedService && !['User access', 'Approvals', 'Incidents', 'Incident Detail', 'Settings'].includes(active) && (
               <Button variant="contained" startIcon={<ControlPointRounded />} onClick={() => setActive('Service catalog')}>
                 New request
               </Button>
@@ -1761,6 +1890,13 @@ export default function App() {
                   startIcon={<SyncRounded />}
                   onClick={async () => {
                     try {
+                      if (/^[0-9a-f]{32}$/i.test(incidentDetail.incident.id)) {
+                        const refreshed = await loadIncidentDetail(incidentDetail.incident.id)
+                        setIncidentDetail(refreshed)
+                        setToast('Incident synchronized with ServiceNow.')
+                        void loadWorkspace()
+                        return
+                      }
                       const res = await apiFetch(`/api/incidents/${incidentDetail.incident.id}/sync`, { method: 'POST' })
                       if (res.ok) {
                         const updated = await res.json()
@@ -1780,6 +1916,219 @@ export default function App() {
                 <Chip label={incidentDetail.incident.state || incidentDetail.incident.status} color="primary" />
               </Box>
             </Box>
+
+            {(() => {
+              const incStages = ['Submitted', 'Triage & Assigned', 'In Progress', 'Resolved', 'Closed']
+              const rawState = (incidentDetail.incident.state || incidentDetail.incident.status || '').toLowerCase()
+              const isCanceled = rawState.includes('cancel')
+              const isOnHold = rawState.includes('hold')
+              const hasAssignment = Boolean(
+                (incidentDetail.incident.assignedTo && incidentDetail.incident.assignedTo.trim()) ||
+                (incidentDetail.incident.assignmentGroup && incidentDetail.incident.assignmentGroup.trim())
+              )
+              const incActiveStep = rawState.includes('closed')
+                ? 5
+                : rawState.includes('resolved')
+                ? 3
+                : rawState.includes('progress') || isOnHold
+                ? 2
+                : hasAssignment
+                ? 1
+                : 0
+              const canAdvance = isAssignedEngineer(incidentDetail.incident)
+              const isTerminal = rawState.includes('closed') || isCanceled
+              return (
+                <Paper elevation={0} sx={{ p: 3, my: 2.5, borderRadius: 2.5, bgcolor: '#ffffff', border: '1px solid #e2e8f0' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
+                    <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
+                      Incident Lifecycle Progress
+                    </Typography>
+                    {isOnHold && (
+                      <Chip size="small" label="On Hold" color="warning" sx={{ fontWeight: 700, fontSize: 11 }} />
+                    )}
+                  </Box>
+                  {isCanceled ? (
+                    <Alert severity="error" sx={{ borderRadius: 2 }}>
+                      This incident was canceled and the workflow has concluded.
+                    </Alert>
+                  ) : (
+                    <Stepper activeStep={incActiveStep} alternativeLabel>
+                      {incStages.map((label, index) => {
+                        const completed = incActiveStep > index
+                        return (
+                          <Step key={label} completed={completed}>
+                            <StepLabel>
+                              <Typography sx={{ fontWeight: 700, fontSize: 13, color: completed ? '#059669' : '#0f172a' }}>
+                                {label}
+                              </Typography>
+                            </StepLabel>
+                          </Step>
+                        )
+                      })}
+                    </Stepper>
+                  )}
+
+                  {!isTerminal && (
+                    <Box sx={{ mt: 2.5, pt: 2, borderTop: '1px solid #f1f5f9' }}>
+                      {canAdvance ? (
+                        <>
+                          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 1.5 }}>
+                            <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                              Assigned Engineer Workflow ({incidentDetail.incident.assignedTo})
+                            </Typography>
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                              {(rawState === 'new' || rawState === '1' || rawState === '') && (
+                                <Button
+                                  variant="contained"
+                                  size="small"
+                                  disabled={incidentStateBusy}
+                                  onClick={() => void advanceIncidentState('In Progress')}
+                                  sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                                >
+                                  Move to In Progress →
+                                </Button>
+                              )}
+                              {isOnHold && (
+                                <Button
+                                  variant="contained"
+                                  size="small"
+                                  disabled={incidentStateBusy}
+                                  onClick={() => void advanceIncidentState('In Progress')}
+                                  sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                                >
+                                  Resume In Progress →
+                                </Button>
+                              )}
+                              {(rawState.includes('progress') || isOnHold || rawState === 'new' || rawState === '1') && !rawState.includes('resolved') && (
+                                <Button
+                                  variant={rawState.includes('progress') ? 'contained' : 'outlined'}
+                                  color="success"
+                                  size="small"
+                                  disabled={incidentStateBusy}
+                                  onClick={() => setIncidentResolveTarget('Resolved')}
+                                  sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                                >
+                                  Move to Resolved →
+                                </Button>
+                              )}
+                              {(rawState === 'new' || rawState === '1' || rawState.includes('progress')) && !isOnHold && (
+                                <Button
+                                  variant="outlined"
+                                  color="warning"
+                                  size="small"
+                                  disabled={incidentStateBusy}
+                                  onClick={() => void advanceIncidentState('On Hold')}
+                                  sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                                >
+                                  Put On Hold
+                                </Button>
+                              )}
+                              {rawState.includes('resolved') && (
+                                <>
+                                  <Chip
+                                    size="small"
+                                    color="info"
+                                    label="Auto-closing via ServiceNow workflow…"
+                                    sx={{ fontWeight: 700, fontSize: 11 }}
+                                  />
+                                  <Button
+                                    variant="outlined"
+                                    size="small"
+                                    disabled={incidentStateBusy}
+                                    onClick={() => void advanceIncidentState('In Progress')}
+                                    sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                                  >
+                                    Reopen to In Progress
+                                  </Button>
+                                </>
+                              )}
+                              <Button
+                                variant="outlined"
+                                color="error"
+                                size="small"
+                                disabled={incidentStateBusy}
+                                onClick={() => {
+                                  if (window.confirm('Cancel this incident in ServiceNow?')) {
+                                    void advanceIncidentState('Canceled')
+                                  }
+                                }}
+                                sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
+                              >
+                                Cancel Incident
+                              </Button>
+                            </Box>
+                          </Box>
+
+                          {incidentResolveTarget && (
+                            <Box sx={{ mt: 2, p: 2, borderRadius: 2, bgcolor: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                              <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                                Resolution Details (Required by ServiceNow)
+                              </Typography>
+                              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 2fr' }, gap: 1.5 }}>
+                                <FormControl size="small" fullWidth>
+                                  <InputLabel>Resolution code</InputLabel>
+                                  <Select
+                                    label="Resolution code"
+                                    value={incidentCloseCode}
+                                    onChange={(e) => setIncidentCloseCode(e.target.value)}
+                                  >
+                                    {[
+                                      'Solution provided',
+                                      'Workaround provided',
+                                      'Resolved by caller',
+                                      'Known error',
+                                      'Resolved by change',
+                                      'Resolved by problem',
+                                      'Resolved by request',
+                                      'User error',
+                                      'Duplicate',
+                                    ].map((code) => (
+                                      <MenuItem key={code} value={code}>{code}</MenuItem>
+                                    ))}
+                                  </Select>
+                                </FormControl>
+                                <TextField
+                                  size="small"
+                                  fullWidth
+                                  label="Resolution notes"
+                                  placeholder="Describe the fix or workaround applied..."
+                                  value={incidentCloseNotes}
+                                  onChange={(e) => setIncidentCloseNotes(e.target.value)}
+                                />
+                              </Box>
+                              <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1 }}>
+                                <Button
+                                  size="small"
+                                  disabled={incidentStateBusy}
+                                  onClick={() => setIncidentResolveTarget(null)}
+                                  sx={{ textTransform: 'none' }}
+                                >
+                                  Cancel
+                                </Button>
+                                <Button
+                                  size="small"
+                                  variant="contained"
+                                  color="success"
+                                  disabled={incidentStateBusy || !incidentCloseNotes.trim()}
+                                  onClick={() => void advanceIncidentState(incidentResolveTarget, incidentCloseCode, incidentCloseNotes)}
+                                  sx={{ textTransform: 'none', fontWeight: 700 }}
+                                >
+                                  {incidentStateBusy ? 'Updating ServiceNow...' : `Confirm ${incidentResolveTarget}`}
+                                </Button>
+                              </Box>
+                            </Box>
+                          )}
+                        </>
+                      ) : (
+                        <Typography sx={{ fontSize: 12, color: '#64748b' }}>
+                          Assigned to <strong>{incidentDetail.incident.assignedTo || 'Unassigned'}</strong> — only the assigned engineer can advance this incident&apos;s state.
+                        </Typography>
+                      )}
+                    </Box>
+                  )}
+                </Paper>
+              )
+            })()}
 
             {incidentDetail.incident.syncStatus && incidentDetail.incident.syncStatus !== 'SYNCED' && (
               <Alert
@@ -1868,23 +2217,6 @@ export default function App() {
                 </Box>
               ) : null
             })()}
-
-            {isManagerAdmin && (
-              <Box sx={{ mt: 2, display: 'flex', alignItems: 'center', gap: 2 }}>
-                <FormControl sx={{ minWidth: 220 }} size="small">
-                  <InputLabel>Update state</InputLabel>
-                  <Select
-                    label="Update state"
-                    value={incidentDetail.incident.state || incidentDetail.incident.status}
-                    onChange={(e) => void updateIncidentStatus(e.target.value)}
-                  >
-                    {['New', 'In Progress', 'On Hold', 'Resolved', 'Closed', 'Canceled'].map((s) => (
-                      <MenuItem key={s} value={s}>{s}</MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
-              </Box>
-            )}
 
             <Divider sx={{ my: 3 }} />
             <Typography variant="h6">Comments & Activity</Typography>
