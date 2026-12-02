@@ -655,6 +655,34 @@ export default function AuthScreen() {
                     borderColor: username === 'emily.watson' ? '#7dd3fc' : '#e2e8f0',
                   }}
                 />
+                <Chip
+                  label="🛡️ sanchit (Sanchit CAB)"
+                  onClick={() => fillQuickCredentials('sanchit', 'NorthstarLocal2026!')}
+                  clickable
+                  size="small"
+                  sx={{
+                    fontWeight: 700,
+                    fontSize: 11,
+                    bgcolor: username === 'sanchit' ? '#dcfce7' : '#ffffff',
+                    color: username === 'sanchit' ? '#15803d' : '#334155',
+                    border: '1px solid',
+                    borderColor: username === 'sanchit' ? '#86efac' : '#e2e8f0',
+                  }}
+                />
+                <Chip
+                  label="🛡️ sravanthi (Sravanthi CAB)"
+                  onClick={() => fillQuickCredentials('sravanthi', 'NorthstarLocal2026!')}
+                  clickable
+                  size="small"
+                  sx={{
+                    fontWeight: 700,
+                    fontSize: 11,
+                    bgcolor: username === 'sravanthi' ? '#dcfce7' : '#ffffff',
+                    color: username === 'sravanthi' ? '#15803d' : '#334155',
+                    border: '1px solid',
+                    borderColor: username === 'sravanthi' ? '#86efac' : '#e2e8f0',
+                  }}
+                />
               </div>
             </div>
           )}

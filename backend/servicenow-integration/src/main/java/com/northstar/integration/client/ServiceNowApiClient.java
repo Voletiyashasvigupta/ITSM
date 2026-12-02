@@ -131,6 +131,7 @@ public class ServiceNowApiClient {
     /**
      * Updates an existing record in ServiceNow via Table API PATCH.
      */
+    @SuppressWarnings("unchecked")
     public Map<String, Object> updateRecord(String table, String sysId, Map<String, Object> payload) {
         requireConfiguration();
         return circuitBreakers.create("serviceNow").run(
@@ -149,6 +150,11 @@ public class ServiceNowApiClient {
                     return (Map<String, Object>) result;
                 },
                 failure -> {
+                    if (failure instanceof RestClientResponseException rce && rce.getStatusCode().is4xxClientError()) {
+                        String detail = extractServiceNowErrorMessage(rce);
+                        log.warn("ServiceNow {} update rejected for {}: {}", table, sysId, detail);
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, detail);
+                    }
                     log.error("ServiceNow {} update failed for {}: {}", table, sysId, failure.getMessage(), failure);
                     throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "ServiceNow " + table + " update failed");
                 });
@@ -157,14 +163,23 @@ public class ServiceNowApiClient {
     /**
      * Retrieves an existing record from ServiceNow by table and sys_id.
      */
-    @SuppressWarnings("unchecked")
     public Map<String, Object> getRecord(String table, String sysId) {
+        return getRecord(table, sysId, false);
+    }
+
+    /**
+     * Retrieves an existing record from ServiceNow by table and sys_id with optional display values.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> getRecord(String table, String sysId, boolean displayValues) {
         requireConfiguration();
+        String uri = properties.baseUrl() + "/api/now/table/" + table + "/" + sysId
+                + (displayValues ? "?sysparm_display_value=all" : "");
         return circuitBreakers.create("serviceNow").run(
                 () -> {
                     String authHeader = buildAuthorizationHeader();
                     Map<String, Object> body = restClient.get()
-                            .uri(properties.baseUrl() + "/api/now/table/" + table + "/" + sysId)
+                            .uri(uri)
                             .headers(headers -> headers.set("Authorization", authHeader))
                             .retrieve()
                             .body(new ParameterizedTypeReference<Map<String, Object>>() {});
@@ -211,13 +226,23 @@ public class ServiceNowApiClient {
     /**
      * Queries a list of records from any ServiceNow table with query filters and limit.
      */
-    @SuppressWarnings("unchecked")
     public List<Map<String, Object>> queryRecords(String table, String query, int limit) {
+        return queryRecords(table, query, limit, false);
+    }
+
+    /**
+     * Queries a list of records from any ServiceNow table with optional display values.
+     */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> queryRecords(String table, String query, int limit, boolean displayValues) {
         requireConfiguration();
         return circuitBreakers.create("serviceNow").run(
                 () -> {
                     String authHeader = buildAuthorizationHeader();
                     String uri = properties.baseUrl() + "/api/now/table/" + table + "?sysparm_limit=" + limit;
+                    if (displayValues) {
+                        uri += "&sysparm_display_value=all";
+                    }
                     if (query != null && !query.isBlank()) {
                         uri += "&sysparm_query=" + query;
                     }
@@ -277,9 +302,9 @@ public class ServiceNowApiClient {
             }
         }
         Map<String, Object> incidentPayload = new HashMap<>(payload);
-        if (!incidentPayload.containsKey("assignment_group") || incidentPayload.get("assignment_group") == null) {
-            // Default to Incident Management group (sys_id: 12a586cd0bb23200ecfd818393673a30)
-            incidentPayload.put("assignment_group", "12a586cd0bb23200ecfd818393673a30");
+        if (incidentPayload.get("assignment_group") != null
+                && String.valueOf(incidentPayload.get("assignment_group")).isBlank()) {
+            incidentPayload.remove("assignment_group");
         }
         return createRecord("incident", incidentPayload);
     }
@@ -674,18 +699,100 @@ public class ServiceNowApiClient {
         }
     }
 
+    /** Returns the configured base URL of the ServiceNow instance. */
+    public String getBaseUrl() {
+        return properties.baseUrl();
+    }
+
     /**
-     * Submits a new problem to the ServiceNow Table API.
+     * Submits a new problem to the ServiceNow Table API, normalizing category/priority choices
+     * and leaving blank assignment_group unset so automated Problem triage can route it.
      */
     public Map<String, Object> createProblem(Map<String, Object> payload) {
-        return createRecord("problem", payload);
+        Map<String, Object> normalized = new HashMap<>(payload);
+        Object rawGroup = normalized.get("assignment_group");
+        if (rawGroup == null || String.valueOf(rawGroup).isBlank()) {
+            normalized.remove("assignment_group");
+        }
+        if (normalized.get("category") != null) {
+            normalized.put("category", String.valueOf(normalized.get("category")).trim().toLowerCase());
+        }
+        for (String numField : List.of("priority", "impact", "urgency")) {
+            Object rawVal = normalized.get(numField);
+            if (rawVal != null) {
+                String text = String.valueOf(rawVal).trim();
+                if (!text.isEmpty() && Character.isDigit(text.charAt(0))) {
+                    normalized.put(numField, String.valueOf(text.charAt(0)));
+                }
+            }
+        }
+        normalized.putIfAbsent("active", true);
+        return createRecord("problem", normalized);
+    }
+
+    /**
+     * Transitions a ServiceNow Problem via the sanctioned Northstar Problem Lifecycle Scripted REST API,
+     * honoring ServiceNow ProblemModel transitions, Data Policies, and ACL permissions.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> transitionProblem(String sysId, Map<String, Object> payload) {
+        requireConfiguration();
+        String authHeader = buildAuthorizationHeader();
+        try {
+            Map<String, Object> response = restClient.post()
+                    .uri(properties.baseUrl() + "/api/1579495/northstar_problem/" + sysId + "/transition")
+                    .headers(headers -> headers.set("Authorization", authHeader))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            if (response != null && response.get("result") instanceof Map<?, ?> result) {
+                return (Map<String, Object>) result;
+            }
+            return response != null ? response : Collections.emptyMap();
+        } catch (RestClientResponseException ex) {
+            throw new ResponseStatusException(ex.getStatusCode(), extractServiceNowErrorMessage(ex));
+        }
     }
 
     /**
      * Submits a new change request to the ServiceNow Table API.
      */
     public Map<String, Object> createChange(Map<String, Object> payload) {
-        return createRecord("change_request", payload);
+        Map<String, Object> normalized = new HashMap<>(payload);
+        if (normalized.get("type") != null) {
+            normalized.put("type", String.valueOf(normalized.get("type")).trim().toLowerCase());
+        }
+        normalized.putIfAbsent("active", true);
+        return createRecord("change_request", normalized);
+    }
+
+    private String extractServiceNowErrorMessage(RestClientResponseException ex) {
+        String body = ex.getResponseBodyAsString();
+        if (body != null && !body.isBlank()) {
+            try {
+                Map<String, Object> parsed = objectMapper.readValue(body, new TypeReference<Map<String, Object>>() {});
+                if (parsed.get("error") instanceof Map<?, ?> err) {
+                    Object detail = err.get("detail");
+                    Object msg = err.get("message");
+                    if (detail != null && !String.valueOf(detail).isBlank()) {
+                        return String.valueOf(detail);
+                    }
+                    if (msg != null && !String.valueOf(msg).isBlank()) {
+                        return String.valueOf(msg);
+                    }
+                } else if (parsed.get("error") instanceof String errStr && !errStr.isBlank()) {
+                    return errStr;
+                } else if (parsed.get("result") instanceof Map<?, ?> resMap && resMap.get("error") != null) {
+                    return String.valueOf(resMap.get("error"));
+                }
+            } catch (Exception ignored) {
+                // Fall back to status text when response body is not ServiceNow JSON.
+            }
+        }
+        return ex.getStatusText() != null && !ex.getStatusText().isBlank()
+                ? ex.getStatusText()
+                : "ServiceNow rejected the update";
     }
 
     /**

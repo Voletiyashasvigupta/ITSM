@@ -61,6 +61,7 @@ import { useAuth } from './auth/AuthContext'
 import type { PortalUser } from './auth/AuthContext'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { LiventoAppShell } from './livento/LiventoAppShell'
+import { IncidentLifecycleCard } from './livento/IncidentLifecycleCard'
 import { EmployeeDashboard } from './requests/EmployeeDashboard'
 import { ServiceCatalogView } from './requests/ServiceCatalogView'
 import { ServiceDetailView } from './requests/ServiceDetailView'
@@ -105,6 +106,48 @@ type RequestDetail = { id: string; requestNumber: string; serviceName: string; d
 /** Audit timeline entry retrieved from GET /api/requests/{id}/history. */
 type RequestHistoryRow = { id: string; actorId: string; action: string; fromStatus: string | null; toStatus: string | null; comment?: string | null; createdAt: string }
 
+/** Unwraps a ServiceNow REST field (either primitive or `{ value, display_value }`). */
+const snVal = (field: unknown): string => {
+  if (field === null || field === undefined) return ''
+  if (typeof field === 'object') {
+    const obj = field as { value?: unknown; display_value?: unknown }
+    return String(obj.value ?? obj.display_value ?? '')
+  }
+  return String(field)
+}
+
+/** Extracts the human-readable display label from a ServiceNow REST field. */
+const snDisp = (field: unknown): string => {
+  if (field === null || field === undefined) return ''
+  if (typeof field === 'object') {
+    const obj = field as { value?: unknown; display_value?: unknown }
+    return String(obj.display_value ?? obj.value ?? '')
+  }
+  return String(field)
+}
+
+const SN_CLOSE_CODES = [
+  'Solution provided',
+  'Workaround provided',
+  'Resolved by caller',
+  'Resolved by change',
+  'Resolved by problem',
+  'Resolved by request',
+  'Known error',
+  'Duplicate',
+  'No resolution provided',
+  'User error',
+] as const
+
+const SN_STATE_LABELS: Record<string, string> = {
+  '1': 'New',
+  '2': 'In Progress',
+  '3': 'On Hold',
+  '6': 'Resolved',
+  '7': 'Closed',
+  '8': 'Canceled',
+}
+
 /** Incident record matching the schema of northstar_incident_service. */
 type IncidentRecord = {
   id: string
@@ -121,6 +164,13 @@ type IncidentRecord = {
   priority: string
   assignedTo?: string
   assignmentGroup?: string | null
+  closeCode?: string
+  closeNotes?: string
+  linkedProblemId?: string
+  linkedProblemNumber?: string
+  openedAt?: string
+  resolvedAt?: string
+  closedAt?: string
   parentIncidentId?: string | null
   parentIncidentNumber?: string | null
   syncStatus?: string | null
@@ -138,7 +188,11 @@ type IncidentRecord = {
 }
 
 /** Detailed incident record including chronological work notes and comments. */
-type IncidentDetailRecord = { incident: IncidentRecord; comments: Array<{ id: string; authorId: string; comment: string; createdAt: string }> }
+type IncidentDetailRecord = {
+  incident: IncidentRecord
+  comments: Array<{ id: string; authorId: string; comment: string; createdAt: string; element?: string }>
+  flowExecutions?: Array<{ sys_id?: unknown; name?: unknown; state?: unknown; started?: unknown }>
+}
 
 /** Knowledge Base self-service article. */
 type KnowledgeArticle = {
@@ -342,6 +396,9 @@ export default function App() {
   const [changesList, setChangesList] = useState<any[]>([])
   const [changesCount, setChangesCount] = useState<number>(0)
   const [incidentComment, setIncidentComment] = useState('')
+  const [incidentCloseCode, setIncidentCloseCode] = useState('Solution provided')
+  const [incidentCloseNotes, setIncidentCloseNotes] = useState('')
+  const [incidentActionBusy, setIncidentActionBusy] = useState(false)
   const [incidentFormOpen, setIncidentFormOpen] = useState(false)
   const [incidentForm, setIncidentForm] = useState(initialIncidentForm)
   const [incidentSearchQuery, setIncidentSearchQuery] = useState('')
@@ -704,20 +761,50 @@ export default function App() {
       if (snIncidentsRes && snIncidentsRes.ok) {
         const incList = await snIncidentsRes.json()
         if (Array.isArray(incList) && incList.length > 0) {
-          setIncidentRows(incList.map((i: any) => ({
-            id: i.sys_id,
-            incidentNumber: i.number,
-            title: i.short_description || i.description || 'Incident',
-            shortDescription: i.short_description || i.description || 'Incident',
-            description: i.description || '',
-            priority: i.priority === '1' ? '1 - Critical' : i.priority === '2' ? '2 - High' : i.priority === '3' ? '3 - Moderate' : '4 - Low',
-            status: i.state === '1' ? 'NEW' : i.state === '2' ? 'IN_PROGRESS' : i.state === '3' ? 'ON_HOLD' : i.state === '6' ? 'RESOLVED' : i.state === '7' ? 'CLOSED' : 'ACTIVE',
-            caller: typeof i.caller_id === 'object' ? i.caller_id?.display_value : (i.caller_id || 'System Administrator'),
-            reporterId: typeof i.caller_id === 'object' ? i.caller_id?.display_value : (i.caller_id || 'System Administrator'),
-            category: i.category || 'Software',
-            createdAt: i.sys_created_on || new Date().toISOString(),
-            updatedAt: i.sys_updated_on || i.sys_created_on || new Date().toISOString(),
-          })))
+          setIncidentRows(incList.map((i: any) => {
+            const rawPrio = snVal(i.priority) || snDisp(i.priority)
+            const prioDigit = rawPrio.match(/\d/)?.[0] || '4'
+            const prioLabel =
+              prioDigit === '1' ? '1 - Critical'
+              : prioDigit === '2' ? '2 - High'
+              : prioDigit === '3' ? '3 - Moderate'
+              : prioDigit === '5' ? '5 - Planning'
+              : '4 - Low'
+
+            const rawStateVal = snVal(i.state)
+            const rawStateDisp = snDisp(i.state)
+            const stateCode = rawStateVal || rawStateDisp
+            const statusToken =
+              stateCode === '1' || rawStateDisp.toLowerCase() === 'new' ? 'NEW'
+              : stateCode === '2' || rawStateDisp.toLowerCase().includes('progress') ? 'IN_PROGRESS'
+              : stateCode === '3' || rawStateDisp.toLowerCase().includes('hold') ? 'ON_HOLD'
+              : stateCode === '6' || rawStateDisp.toLowerCase() === 'resolved' ? 'RESOLVED'
+              : stateCode === '7' || rawStateDisp.toLowerCase() === 'closed' ? 'CLOSED'
+              : stateCode === '8' || rawStateDisp.toLowerCase() === 'canceled' ? 'CANCELED'
+              : (rawStateDisp || 'ACTIVE').toUpperCase().replace(/\s+/g, '_')
+
+            const friendlyState = SN_STATE_LABELS[rawStateVal] || rawStateDisp || statusToken
+
+            return {
+              id: snVal(i.sys_id),
+              incidentNumber: snDisp(i.number) || snVal(i.number),
+              title: snDisp(i.short_description) || snDisp(i.description) || 'Incident',
+              shortDescription: snDisp(i.short_description) || snDisp(i.description) || 'Incident',
+              description: snDisp(i.description),
+              priority: prioLabel,
+              status: statusToken,
+              state: friendlyState,
+              caller: snDisp(i.caller_id) || 'System Administrator',
+              reporterId: snDisp(i.caller_id) || 'System Administrator',
+              category: snDisp(i.category) || snVal(i.category) || 'Software',
+              assignmentGroup: snDisp(i.assignment_group) || '',
+              assignedTo: snDisp(i.assigned_to) || '',
+              closeCode: snDisp(i.close_code) || '',
+              closeNotes: snDisp(i.close_notes) || '',
+              createdAt: snVal(i.sys_created_on) || new Date().toISOString(),
+              updatedAt: snVal(i.sys_updated_on) || snVal(i.sys_created_on) || new Date().toISOString(),
+            }
+          }))
           loadedIncidents = true
         }
       }
@@ -761,19 +848,56 @@ export default function App() {
       if (snProblemsRes && snProblemsRes.ok) {
         const prbList = await snProblemsRes.json()
         if (Array.isArray(prbList)) {
-          setProblems(prbList.map((p: any, idx: number) => ({
-            id: idx + 1,
-            problemNumber: p.number,
-            title: p.short_description || p.description || 'Problem Investigation',
-            description: p.description,
-            category: p.category || 'Core Banking',
-            priority: p.priority === '1' ? '1 - Critical' : p.priority === '2' ? '2 - High' : '3 - Moderate',
-            status: p.state === '1' ? 'New' : p.state === '2' ? 'Assess' : p.state === '101' ? 'Root Cause Analysis' : p.state === '5' ? 'Resolved' : 'Active',
-            workaround: p.workaround,
-            cause_notes: p.cause_notes,
-            rootCause: p.cause_notes,
-            createdAt: p.sys_created_on,
-          })))
+          setProblems(prbList.map((p: any, idx: number) => {
+            const rawPrio = snVal(p.priority) || snDisp(p.priority)
+            const prioDigit = rawPrio.match(/\d/)?.[0] || '3'
+            const priorityLabel =
+              prioDigit === '1' ? '1 - Critical'
+              : prioDigit === '2' ? '2 - High'
+              : prioDigit === '4' ? '4 - Low'
+              : prioDigit === '5' ? '5 - Planning'
+              : '3 - Moderate'
+
+            const stateCode = snVal(p.state) || '101'
+            const stateDisp = snDisp(p.state)
+            const stateMap: Record<string, string> = {
+              '101': 'New',
+              '102': 'Assess',
+              '103': 'Root Cause Analysis',
+              '104': 'Fix in Progress',
+              '106': 'Resolved',
+              '107': 'Closed',
+              '1': 'New',
+              '2': 'Assess',
+              '5': 'Resolved',
+              '6': 'Closed',
+            }
+            const statusLabel = stateMap[stateCode] || stateDisp || 'Assess'
+
+            return {
+              id: idx + 1,
+              sysId: snVal(p.sys_id),
+              problemNumber: snDisp(p.number) || snVal(p.number),
+              title: snDisp(p.short_description) || snDisp(p.description) || 'Problem Investigation',
+              description: snDisp(p.description),
+              category: snDisp(p.category) || snVal(p.category) || 'software',
+              subcategory: snDisp(p.subcategory) || snVal(p.subcategory),
+              priority: priorityLabel,
+              stateCode,
+              status: statusLabel,
+              assignmentGroup: snDisp(p.assignment_group),
+              assignedTo: snDisp(p.assigned_to),
+              workaround: snDisp(p.workaround).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+              cause_notes: snDisp(p.cause_notes).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+              rootCause: snDisp(p.cause_notes).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+              fixNotes: snDisp(p.fix_notes).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+              resolutionCode: snDisp(p.resolution_code),
+              rfc: snDisp(p.rfc),
+              rfcSysId: snVal(p.rfc),
+              knownError: snVal(p.known_error) === 'true' ? 'Known Error' : '',
+              createdAt: snVal(p.sys_created_on),
+            }
+          }))
         }
       }
 
@@ -808,7 +932,7 @@ export default function App() {
     }
   }
 
-  const handleNewChange = async (payload: any): Promise<boolean> => {
+  const handleNewChange = async (payload: any): Promise<any> => {
     try {
       const res = await apiFetch('/api/integration/changes', {
         method: 'POST',
@@ -822,7 +946,7 @@ export default function App() {
       const data = await res.json()
       setToast(`Change Request ${data.number || 'RFC'} successfully created in ServiceNow!`)
       await loadWorkspace()
-      return true
+      return data
     } catch (err: any) {
       setToast(err.message || 'Failed to submit Change Request.')
       throw err
@@ -841,7 +965,14 @@ export default function App() {
         throw new Error(err.message || 'Failed to submit Problem record to ServiceNow')
       }
       const data = await res.json()
-      setToast(`Problem record ${data.number || 'PRB'} logged in ServiceNow!`)
+      const prbNum = snDisp(data.number) || 'PRB'
+      const prbGroup = snDisp(data.assignment_group)
+      const prbAssignee = snDisp(data.assigned_to)
+      setToast(
+        prbGroup
+          ? `Problem ${prbNum} logged & routed to ${prbGroup}${prbAssignee ? ` (${prbAssignee})` : ''}!`
+          : `Problem record ${prbNum} logged in ServiceNow!`
+      )
       await loadWorkspace()
       return true
     } catch (err: any) {
@@ -862,7 +993,13 @@ export default function App() {
         throw new Error(err.message || 'Failed to submit Incident to ServiceNow')
       }
       const data = await res.json()
-      setToast(`Incident ${data.number || 'INC'} successfully created in ServiceNow!`)
+      const triagedGroup = snDisp(data.assignment_group)
+      const triagedAssignee = snDisp(data.assigned_to)
+      setToast(
+        triagedGroup
+          ? `Incident ${snDisp(data.number) || 'INC'} created & auto-triaged to ${triagedGroup}${triagedAssignee ? ` (${triagedAssignee})` : ''}!`
+          : `Incident ${snDisp(data.number) || 'INC'} successfully created in ServiceNow!`
+      )
       await loadWorkspace()
       return true
     } catch (err: any) {
@@ -1578,31 +1715,99 @@ export default function App() {
   async function openIncident(id: string) {
     try {
       const detail = await loadIncidentDetail(id)
+      setIncidentCloseNotes('')
       setIncidentDetail(detail); setActive('Incident Detail'); navigate(`/incidents/${id}`)
     } catch (cause) { setToast(cause instanceof Error ? cause.message : 'Incident details could not be loaded.'); window.setTimeout(() => setToast(''),5000) }
+  }
+
+  function mapServiceNowIncidentBundle(bundleOrRaw: any, id: string): IncidentDetailRecord {
+    const raw = bundleOrRaw?.incident || bundleOrRaw || {}
+    const journalRows = Array.isArray(bundleOrRaw?.journal) ? bundleOrRaw.journal : []
+    const flowRows = Array.isArray(bundleOrRaw?.flowExecutions) ? bundleOrRaw.flowExecutions : []
+
+    const priorityVal = snVal(raw.priority) || snDisp(raw.priority)
+    const prioDigit = priorityVal.match(/\d/)?.[0] || ''
+    const priorityLabel = prioDigit
+      ? `${prioDigit} - ${({ '1': 'Critical', '2': 'High', '3': 'Moderate', '4': 'Low', '5': 'Planning' } as Record<string, string>)[prioDigit] || 'Low'}`
+      : snDisp(raw.priority)
+
+    const rawStateCode = snVal(raw.state)
+    const rawStateDisp = snDisp(raw.state)
+    const stateLabel = SN_STATE_LABELS[rawStateCode] || rawStateDisp || rawStateCode || 'New'
+    const caller = snDisp(raw.caller_id) || 'System Administrator'
+
+    const toIsoUtc = (rawTs: unknown): string => {
+      const text = snVal(rawTs).trim()
+      if (!text) return ''
+      return text.includes('T') || text.endsWith('Z') ? text : `${text.replace(' ', 'T')}Z`
+    }
+
+    const comments = journalRows
+      .map((entry: any) => {
+        const element = snVal(entry.element) || 'comments'
+        const author = snDisp(entry.sys_created_by) || 'ServiceNow'
+        const label = element === 'work_notes' ? `${author} · Work Note` : `${author} · Customer Comment`
+        const createdRaw = snVal(entry.sys_created_on)
+        const isoCreated = toIsoUtc(createdRaw) || new Date().toISOString()
+        return {
+          id: snVal(entry.sys_id) || `${createdRaw}-${Math.random()}`,
+          authorId: label,
+          comment: snDisp(entry.value),
+          createdAt: isoCreated,
+          element,
+        }
+      })
+      .filter((c: any) => Boolean(c.comment))
+
+    return {
+      incident: {
+        id: snVal(raw.sys_id) || id,
+        incidentNumber: snDisp(raw.number) || snVal(raw.number),
+        title: snDisp(raw.short_description) || snDisp(raw.description) || 'Incident',
+        shortDescription: snDisp(raw.short_description),
+        description: snDisp(raw.description),
+        status: stateLabel,
+        state: stateLabel,
+        reporterId: caller,
+        caller,
+        category: snDisp(raw.category) || snVal(raw.category),
+        subcategory: snDisp(raw.subcategory),
+        service: snDisp(raw.business_service),
+        serviceOffering: snDisp(raw.service_offering),
+        channel: snDisp(raw.contact_type),
+        impact: snDisp(raw.impact) || snVal(raw.impact),
+        urgency: snDisp(raw.urgency) || snVal(raw.urgency),
+        parentIncidentId: snVal(raw.parent),
+        parentIncidentNumber: snDisp(raw.parent),
+        priority: priorityLabel,
+        assignmentGroup: snDisp(raw.assignment_group),
+        assignedTo: snDisp(raw.assigned_to),
+        closeCode: snDisp(raw.close_code),
+        closeNotes: snDisp(raw.close_notes).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+        linkedProblemId: snVal(raw.u_problem_id),
+        linkedProblemNumber: snDisp(raw.u_problem_id),
+        openedAt: toIsoUtc(raw.opened_at) || toIsoUtc(raw.sys_created_on) || undefined,
+        resolvedAt: toIsoUtc(raw.resolved_at) || undefined,
+        closedAt: toIsoUtc(raw.closed_at) || undefined,
+        createdAt: toIsoUtc(raw.opened_at || raw.sys_created_on) || new Date().toISOString(),
+        updatedAt: toIsoUtc(raw.sys_updated_on) || new Date().toISOString(),
+      },
+      comments,
+      flowExecutions: flowRows,
+    }
   }
 
   async function loadIncidentDetail(id: string): Promise<IncidentDetailRecord> {
     const isServiceNowId = /^[0-9a-f]{32}$/i.test(id)
     if (isServiceNowId) {
-      const response = await apiFetch(`/api/integration/incidents/${id}`)
-      if (!response.ok) throw new Error('Incident details could not be loaded.')
-      const raw = await response.json() as any
-      const value = (field: any) => typeof field === 'object' && field !== null ? field.display_value || field.value || '' : field || ''
-      const priority = value(raw.priority)
-      const rawState = String(value(raw.state))
-      const state = ({ '1': 'New', '2': 'In Progress', '3': 'On Hold', '6': 'Resolved', '7': 'Closed', '8': 'Canceled' } as Record<string, string>)[rawState] || rawState
-      const caller = value(raw.caller_id) || 'System Administrator'
-      return { incident: {
-        id: value(raw.sys_id) || id, incidentNumber: value(raw.number), title: value(raw.short_description) || value(raw.description) || 'Incident',
-        shortDescription: value(raw.short_description), description: value(raw.description), status: state, state,
-        reporterId: caller, caller, category: value(raw.category), subcategory: value(raw.subcategory), service: value(raw.business_service),
-        serviceOffering: value(raw.service_offering), channel: value(raw.contact_type), impact: value(raw.impact), urgency: value(raw.urgency),
-        parentIncidentId: value(raw.parent), parentIncidentNumber: value(raw.parent),
-        priority: priority ? `${priority} - ${({ '1': 'Critical', '2': 'High', '3': 'Moderate', '4': 'Low' } as Record<string, string>)[String(priority)] || 'Low'}` : '',
-        assignmentGroup: value(raw.assignment_group), assignedTo: value(raw.assigned_to), createdAt: value(raw.sys_created_on) || new Date().toISOString(),
-        updatedAt: value(raw.sys_updated_on) || new Date().toISOString(),
-      } as IncidentRecord, comments: [] }
+      const response = await apiFetch(`/api/integration/incidents/${id}/lifecycle`)
+      if (response.ok) {
+        const bundle = await response.json()
+        return mapServiceNowIncidentBundle(bundle, id)
+      }
+      const fallbackRes = await apiFetch(`/api/integration/incidents/${id}`)
+      if (!fallbackRes.ok) throw new Error('Incident details could not be loaded.')
+      return mapServiceNowIncidentBundle(await fallbackRes.json(), id)
     }
     const response = await apiFetch(`/api/incidents/${id}`)
     if (!response.ok) throw new Error('Incident details could not be loaded.')
@@ -1612,23 +1817,95 @@ export default function App() {
   }
 
   /**
-   * Adds an internal comment or public work note to the active incident (POST /api/incidents/{id}/comments).
+   * Adds an internal work note / comment to the active incident.
    */
   async function addIncidentComment() {
     if (!incidentDetail || !incidentComment.trim()) return
-    const response = await apiFetch(`/api/incidents/${incidentDetail.incident.id}/comments`,{method:'POST',body:JSON.stringify({comment:incidentComment})})
-    if (!response.ok) { setToast('Comment could not be saved.'); return }
-    setIncidentComment(''); await openIncident(incidentDetail.incident.id)
+    const id = incidentDetail.incident.id
+    const isServiceNowId = /^[0-9a-f]{32}$/i.test(id)
+    setIncidentActionBusy(true)
+    try {
+      const response = isServiceNowId
+        ? await apiFetch(`/api/integration/incidents/${id}/comments`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workNotes: incidentComment.trim() }),
+          })
+        : await apiFetch(`/api/incidents/${id}/comments`, {
+            method: 'POST',
+            body: JSON.stringify({ comment: incidentComment }),
+          })
+      if (!response.ok) {
+        setToast('Comment could not be saved.')
+        return
+      }
+      if (isServiceNowId) {
+        const bundle = await response.json()
+        setIncidentDetail(mapServiceNowIncidentBundle(bundle, id))
+      } else {
+        await openIncident(id)
+      }
+      setIncidentComment('')
+      setToast('Work note added to ServiceNow incident.')
+    } finally {
+      setIncidentActionBusy(false)
+    }
   }
 
   /**
-   * Updates an incident's lifecycle status (PATCH /api/incidents/{id}/status) (Manager/Admin only).
+   * Updates an incident's lifecycle state (ServiceNow numeric/label transition + Auto-Close wait on Resolve).
    */
-  async function updateIncidentStatus(status: string) {
+  async function updateIncidentStatus(status: string, overrideCloseCode?: string, overrideCloseNotes?: string) {
     if (!incidentDetail) return
-    const response = await apiFetch(`/api/incidents/${incidentDetail.incident.id}/status`,{method:'PATCH',body:JSON.stringify({status})})
-    if (!response.ok) { setToast('Incident status could not be updated.'); return }
-    await openIncident(incidentDetail.incident.id); await loadWorkspace()
+    const id = incidentDetail.incident.id
+    const isServiceNowId = /^[0-9a-f]{32}$/i.test(id)
+    if (!isServiceNowId) {
+      const response = await apiFetch(`/api/incidents/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) })
+      if (!response.ok) { setToast('Incident status could not be updated.'); return }
+      await openIncident(id); await loadWorkspace()
+      return
+    }
+
+    const codeToUse = (overrideCloseCode ?? incidentCloseCode) || 'Solution provided'
+    const notesToUse = (overrideCloseNotes ?? incidentCloseNotes).trim()
+    if ((status === 'Resolved' || status === '6') && !notesToUse) {
+      setToast('Please enter Resolution Notes below and click Resolve Incident to trigger Auto-Close.')
+      return
+    }
+
+    setIncidentActionBusy(true)
+    try {
+      const response = await apiFetch(`/api/integration/incidents/${id}/transition`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          state: status,
+          closeCode: codeToUse,
+          closeNotes: notesToUse,
+        }),
+      })
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}))
+        setToast(err.message || err.error || 'Incident state could not be updated.')
+        return
+      }
+      const bundle = await response.json()
+      const mapped = mapServiceNowIncidentBundle(bundle, id)
+      setIncidentDetail(mapped)
+      if (status === 'Resolved' || status === '6') {
+        setIncidentCloseNotes('')
+        if (mapped.incident.state === 'Closed') {
+          setToast(`Resolved -> ServiceNow Auto-Close workflow transitioned ${mapped.incident.incidentNumber || 'incident'} to Closed!`)
+        } else {
+          setToast(`Incident marked ${mapped.incident.state}. Click "Sync with ServiceNow" if Auto-Close is still running.`)
+        }
+      } else {
+        setToast(`Incident state updated to ${mapped.incident.state}.`)
+      }
+      await loadWorkspace()
+    } finally {
+      setIncidentActionBusy(false)
+    }
   }
 
   return (
@@ -1742,7 +2019,15 @@ export default function App() {
                   startIcon={<SyncRounded />}
                   onClick={async () => {
                     try {
-                      const res = await apiFetch(`/api/incidents/${incidentDetail.incident.id}/sync`, { method: 'POST' })
+                      const id = incidentDetail.incident.id
+                      if (/^[0-9a-f]{32}$/i.test(id)) {
+                        const detail = await loadIncidentDetail(id)
+                        setIncidentDetail(detail)
+                        setToast('Incident synchronized with ServiceNow.')
+                        void loadWorkspace()
+                        return
+                      }
+                      const res = await apiFetch(`/api/incidents/${id}/sync`, { method: 'POST' })
                       if (res.ok) {
                         const updated = await res.json()
                         setIncidentDetail(updated)
@@ -1794,6 +2079,20 @@ export default function App() {
               </Alert>
             )}
 
+            <IncidentLifecycleCard
+              incident={incidentDetail.incident}
+              comments={incidentDetail.comments}
+              flowExecutions={incidentDetail.flowExecutions}
+              canTransition={isManagerAdmin}
+              busy={incidentActionBusy}
+              onTransition={(targetState) => void updateIncidentStatus(targetState)}
+              onFocusResolve={() => {
+                const el = document.getElementById('incident-resolve-notes-input')
+                el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                el?.focus()
+              }}
+            />
+
             <Box className="sn-detail-grid">
               <Box className="sn-detail-item"><Typography className="sn-detail-label">Incident Number</Typography><Typography className="sn-detail-value">{incidentDetail.incident.incidentNumber || incidentDetail.incident.id}</Typography></Box>
               <Box className="sn-detail-item"><Typography className="sn-detail-label">Caller</Typography><Typography className="sn-detail-value">{incidentDetail.incident.caller || incidentDetail.incident.reporterId}</Typography></Box>
@@ -1806,8 +2105,31 @@ export default function App() {
               <Box className="sn-detail-item"><Typography className="sn-detail-label">Impact</Typography><Typography className="sn-detail-value">{incidentDetail.incident.impact || '3 - Low'}</Typography></Box>
               <Box className="sn-detail-item"><Typography className="sn-detail-label">Urgency</Typography><Typography className="sn-detail-value">{incidentDetail.incident.urgency || '3 - Low'}</Typography></Box>
               <Box className="sn-detail-item"><Typography className="sn-detail-label">Priority</Typography><Typography className="sn-detail-value">{incidentDetail.incident.priority}</Typography></Box>
-              <Box className="sn-detail-item"><Typography className="sn-detail-label">Assignment group</Typography><Typography className="sn-detail-value">{incidentDetail.incident.assignmentGroup || 'Incident Management'}</Typography></Box>
+              <Box className="sn-detail-item"><Typography className="sn-detail-label">Assignment group</Typography><Typography className="sn-detail-value">{incidentDetail.incident.assignmentGroup || 'Unassigned'}</Typography></Box>
               <Box className="sn-detail-item"><Typography className="sn-detail-label">Assigned to</Typography><Typography className="sn-detail-value">{incidentDetail.incident.assignedTo || incidentDetail.incident.assigneeId || 'Unassigned'}</Typography></Box>
+              {incidentDetail.incident.linkedProblemNumber && (
+                <Box className="sn-detail-item">
+                  <Typography className="sn-detail-label">Linked Problem</Typography>
+                  <Typography className="sn-detail-value">
+                    <Button
+                      size="small"
+                      sx={{ p: 0, minWidth: 0, textTransform: 'none', fontWeight: 700 }}
+                      onClick={() => {
+                        setActive('Problems')
+                        navigate('/problems')
+                      }}
+                    >
+                      {incidentDetail.incident.linkedProblemNumber}
+                    </Button>
+                  </Typography>
+                </Box>
+              )}
+              {incidentDetail.incident.closeCode && (
+                <Box className="sn-detail-item"><Typography className="sn-detail-label">Resolution code</Typography><Typography className="sn-detail-value">{incidentDetail.incident.closeCode}</Typography></Box>
+              )}
+              {incidentDetail.incident.closeNotes && (
+                <Box className="sn-detail-item"><Typography className="sn-detail-label">Resolution notes</Typography><Typography className="sn-detail-value">{incidentDetail.incident.closeNotes}</Typography></Box>
+              )}
             </Box>
 
             <Typography variant="h6" sx={{ mt: 2 }}>Description</Typography>
@@ -1851,19 +2173,61 @@ export default function App() {
             })()}
 
             {isManagerAdmin && (
-              <Box sx={{ mt: 2, display: 'flex', alignItems: 'center', gap: 2 }}>
-                <FormControl sx={{ minWidth: 220 }} size="small">
-                  <InputLabel>Update state</InputLabel>
-                  <Select
-                    label="Update state"
-                    value={incidentDetail.incident.state || incidentDetail.incident.status}
-                    onChange={(e) => void updateIncidentStatus(e.target.value)}
-                  >
-                    {['New', 'In Progress', 'On Hold', 'Resolved', 'Closed', 'Canceled'].map((s) => (
-                      <MenuItem key={s} value={s}>{s}</MenuItem>
-                    ))}
-                  </Select>
-                </FormControl>
+              <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+                  <FormControl sx={{ minWidth: 220 }} size="small" disabled={incidentActionBusy}>
+                    <InputLabel>Update state</InputLabel>
+                    <Select
+                      label="Update state"
+                      value={incidentDetail.incident.state || incidentDetail.incident.status}
+                      onChange={(e) => void updateIncidentStatus(e.target.value)}
+                    >
+                      {['New', 'In Progress', 'On Hold', 'Resolved', 'Closed', 'Canceled'].map((s) => (
+                        <MenuItem key={s} value={s}>{s}</MenuItem>
+                      ))}
+                    </Select>
+                  </FormControl>
+                </Box>
+
+                {!['Resolved', 'Closed', 'Canceled'].includes(incidentDetail.incident.state || '') && (
+                  <Box sx={{ p: 2, borderRadius: 2, border: '1px solid #cbd5e1', bgcolor: '#ffffff' }}>
+                    <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+                      Resolve Incident (triggers ServiceNow Auto-Close workflow)
+                    </Typography>
+                    <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                      <FormControl size="small" sx={{ minWidth: 220 }} disabled={incidentActionBusy}>
+                        <InputLabel>Resolution code</InputLabel>
+                        <Select
+                          label="Resolution code"
+                          value={incidentCloseCode}
+                          onChange={(e) => setIncidentCloseCode(e.target.value)}
+                        >
+                          {SN_CLOSE_CODES.map((code) => (
+                            <MenuItem key={code} value={code}>{code}</MenuItem>
+                          ))}
+                        </Select>
+                      </FormControl>
+                      <TextField
+                        id="incident-resolve-notes-input"
+                        size="small"
+                        label="Resolution notes"
+                        placeholder="Describe root cause and fix applied..."
+                        value={incidentCloseNotes}
+                        onChange={(e) => setIncidentCloseNotes(e.target.value)}
+                        disabled={incidentActionBusy}
+                        sx={{ flex: 1, minWidth: 260 }}
+                      />
+                      <Button
+                        variant="contained"
+                        color="success"
+                        disabled={incidentActionBusy || !incidentCloseNotes.trim()}
+                        onClick={() => void updateIncidentStatus('Resolved', incidentCloseCode, incidentCloseNotes)}
+                      >
+                        {incidentActionBusy ? 'Resolving & Auto-Closing...' : 'Resolve Incident'}
+                      </Button>
+                    </Box>
+                  </Box>
+                )}
               </Box>
             )}
 

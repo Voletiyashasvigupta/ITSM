@@ -36,19 +36,28 @@ import {
 
 export interface ProblemRecord {
   id: number
+  sysId?: string
   problemNumber?: string
   title: string
   description?: string
   category?: string
+  subcategory?: string
   priority?: string
   status: string
+  stateCode?: string
+  assignmentGroup?: string
   assignedTo?: string
   assignedAnalyst?: string
   assignedEngineer?: string
   investigationNotes?: string
   rootCause?: string
+  cause_notes?: string
+  fixNotes?: string
   workaround?: string
   knownError?: string
+  resolutionCode?: string
+  rfc?: string
+  rfcSysId?: string
   technicalNotes?: string
   resolution?: string
   createdBy?: string

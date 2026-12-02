@@ -21,9 +21,58 @@ export interface IncidentItem {
   status: string
   caller?: string
   category?: string
+  assignmentGroup?: string
+  assignedTo?: string
   createdAt?: string
   urgency?: string
   impact?: string
+}
+
+const computeItilPriority = (impact: string, urgency: string): string => {
+  const imp = parseInt(impact.slice(0, 1), 10) || 2
+  const urg = parseInt(urgency.slice(0, 1), 10) || 2
+  const matrix: Record<string, string> = {
+    '1-1': '1 - Critical',
+    '1-2': '2 - High',
+    '2-1': '2 - High',
+    '1-3': '3 - Moderate',
+    '2-2': '3 - Moderate',
+    '3-1': '3 - Moderate',
+    '2-3': '4 - Low',
+    '3-2': '4 - Low',
+    '3-3': '5 - Planning',
+  }
+  return matrix[`${imp}-${urg}`] || '3 - Moderate'
+}
+
+const getAutoTriagePreview = (priority: string, category: string): { group: string; assignee: string; note: string } => {
+  if (priority.startsWith('1')) {
+    return {
+      group: 'Incident Management',
+      assignee: 'Incident Manager',
+      note: 'P1 Major Outage detected -> escalated to on-call Incident Management.',
+    }
+  }
+  if (category === 'hardware') {
+    return { group: 'Hardware Support Specialist', assignee: 'Daniel Hayes', note: 'Hardware issue -> routed to Daniel Hayes.' }
+  }
+  if (category === 'database') {
+    return { group: 'Core Banking DBA', assignee: 'Neha Kulkarni', note: 'Database issue -> routed to Neha Kulkarni.' }
+  }
+  if (category === 'network') {
+    return { group: 'Network Operations Lead', assignee: 'Rohan Mehta', note: 'Network issue -> routed to Rohan Mehta.' }
+  }
+  return { group: 'Service Desk Tier 1', assignee: 'Aarav Sharma', note: 'Default triage -> routed to Aarav Sharma.' }
+}
+
+const getInitials = (name?: string): string => {
+  if (!name) return 'UN'
+  return name
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase()
 }
 
 export interface LiventoIncidentsViewProps {
@@ -49,16 +98,18 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
   const [form, setForm] = useState({
     short_description: '',
     description: '',
-    category: 'Core Banking',
+    category: 'software',
     urgency: '2 - Medium',
     impact: '2 - Medium',
-    priority: '3 - Moderate',
-    assignment_group: 'b03a23ce2fbc17107528118a6fa4e371', // Service Desk Tier 1
+    assignment_group: '',
     caller_id: 'System Administrator',
     comments: '',
   })
 
-  const openCount = incidents.filter((i) => !['RESOLVED', 'CLOSED'].includes(i.status?.toUpperCase() || '')).length
+  const computedPriority = computeItilPriority(form.impact, form.urgency)
+  const triagePreview = getAutoTriagePreview(computedPriority, form.category)
+
+  const openCount = incidents.filter((i) => !['RESOLVED', 'CLOSED', 'CANCELED'].includes(i.status?.toUpperCase() || '')).length
   const p1Count = incidents.filter(
     (i) => i.priority?.includes('1') || i.priority?.toLowerCase().includes('critical')
   ).length
@@ -109,7 +160,7 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
     if (filter === 'All') return true
     if (filter === 'P1 / Critical') return inc.priority?.includes('1') || inc.priority?.toLowerCase().includes('critical')
     if (filter === 'P2 / High') return inc.priority?.includes('2') || inc.priority?.toLowerCase().includes('high')
-    if (filter === 'Open') return !['RESOLVED', 'CLOSED'].includes(inc.status?.toUpperCase() || '')
+    if (filter === 'Open') return !['RESOLVED', 'CLOSED', 'CANCELED'].includes(inc.status?.toUpperCase() || '')
     if (filter === 'Resolved') return ['RESOLVED', 'CLOSED'].includes(inc.status?.toUpperCase() || '')
     if (filter === 'Synced') return inc.status?.toUpperCase().includes('SYNC')
     return true
@@ -125,27 +176,31 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
     setErrorMsg('')
     try {
       if (onNewIncident) {
-        await onNewIncident({
+        const payload: Record<string, any> = {
           short_description: form.short_description,
           description: form.description || form.short_description,
           category: form.category,
           urgency: form.urgency.slice(0, 1),
           impact: form.impact.slice(0, 1),
-          priority: form.priority.slice(0, 1),
-          assignment_group: form.assignment_group,
+          priority: computedPriority.slice(0, 1),
           caller_id: form.caller_id,
-          comments: form.comments,
-        })
+        }
+        if (form.assignment_group) {
+          payload.assignment_group = form.assignment_group
+        }
+        if (form.comments.trim()) {
+          payload.work_notes = form.comments.trim()
+        }
+        await onNewIncident(payload)
       }
       setOpenModal(false)
       setForm({
         short_description: '',
         description: '',
-        category: 'Core Banking',
+        category: 'software',
         urgency: '2 - Medium',
         impact: '2 - Medium',
-        priority: '3 - Moderate',
-        assignment_group: 'b03a23ce2fbc17107528118a6fa4e371',
+        assignment_group: '',
         caller_id: 'System Administrator',
         comments: '',
       })
@@ -296,13 +351,12 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
               ) : (
                 filteredIncidents.map((inc) => {
                   const num = inc.incidentNumber || `INC00${inc.id.slice(0, 5)}`
-                  const statusClass = inc.status?.toLowerCase().includes('sync')
-                    ? 'synced'
-                    : inc.status?.toLowerCase().includes('prog')
-                    ? 'in-progress'
-                    : inc.status?.toLowerCase().includes('resolv')
-                    ? 'resolved'
-                    : 'open'
+                  let statusClass = 'open'
+                  const st = inc.status?.toUpperCase() || ''
+                  if (st.includes('CLOSED')) statusClass = 'synced'
+                  else if (st.includes('RESOLV')) statusClass = 'resolved'
+                  else if (st.includes('PROG') || st.includes('HOLD')) statusClass = 'in-progress'
+                  else if (st.includes('SYNC')) statusClass = 'synced'
 
                   return (
                     <tr key={inc.id}>
@@ -369,17 +423,34 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
                       </td>
 
                       <td>
-                        <div className="livento-avatar-stack">
-                          <div className="livento-stack-item">DH</div>
-                          <div className="livento-stack-item" style={{ background: '#0284c7' }}>
-                            SC
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                          <div className="livento-avatar-stack">
+                            <div
+                              className="livento-stack-item"
+                              title={inc.assignedTo || 'Unassigned'}
+                            >
+                              {getInitials(inc.assignedTo)}
+                            </div>
+                            <div
+                              className="livento-stack-item"
+                              style={{ background: '#0284c7' }}
+                              title={inc.assignmentGroup || 'Unassigned Queue'}
+                            >
+                              {getInitials(inc.assignmentGroup)}
+                            </div>
+                          </div>
+                          <div style={{ fontSize: '0.72rem', lineHeight: 1.2, color: '#475569' }}>
+                            <div style={{ fontWeight: 600, color: '#1e293b' }}>
+                              {inc.assignedTo || 'Auto-Triaging'}
+                            </div>
+                            <div>{inc.assignmentGroup || 'Pending Queue'}</div>
                           </div>
                         </div>
                       </td>
 
                       <td>
                         <span className={`livento-status-pill ${statusClass}`}>
-                          ● {inc.status || 'SYNCED'}
+                          ● {inc.status || 'NEW'}
                         </span>
                       </td>
 
@@ -522,12 +593,12 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
                   onChange={(e) => setForm({ ...form, category: e.target.value })}
                   style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
                 >
-                  <option value="Core Banking">Core Banking</option>
-                  <option value="Database">Database</option>
-                  <option value="Network">Network</option>
-                  <option value="Hardware">Hardware</option>
-                  <option value="Software">Software</option>
-                  <option value="Inquiry / Help">Inquiry / Help</option>
+                  <option value="software">Software</option>
+                  <option value="hardware">Hardware</option>
+                  <option value="database">Database</option>
+                  <option value="network">Network</option>
+                  <option value="inquiry">Inquiry / Help</option>
+                  <option value="password_reset">Password Reset</option>
                 </select>
               </div>
 
@@ -562,6 +633,30 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
               </div>
             </div>
 
+            <div
+              style={{
+                padding: '0.65rem 0.85rem',
+                borderRadius: '12px',
+                background: computedPriority.startsWith('1') ? '#fef2f2' : '#f0f9ff',
+                border: `1px solid ${computedPriority.startsWith('1') ? '#fecaca' : '#bae6fd'}`,
+                fontSize: '0.78rem',
+                color: '#1e293b',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.2rem',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                <span>Computed Priority: {computedPriority}</span>
+                <span>Target Queue: {form.assignment_group ? 'Manual Override' : triagePreview.group}</span>
+              </div>
+              <div style={{ color: '#475569' }}>
+                {form.assignment_group
+                  ? 'Manual assignment group override selected (note: ServiceNow Auto-Triage runs on creation).'
+                  : `${triagePreview.note} (${triagePreview.group} -> ${triagePreview.assignee})`}
+              </div>
+            </div>
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
@@ -572,6 +667,8 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
                   onChange={(e) => setForm({ ...form, assignment_group: e.target.value })}
                   style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
                 >
+                  <option value="">Auto-Route via ServiceNow Triage Workflow</option>
+                  <option value="12a586cd0bb23200ecfd818393673a30">Incident Management (P1 Escalation)</option>
                   <option value="b03a23ce2fbc17107528118a6fa4e371">Service Desk Tier 1</option>
                   <option value="a23a63ce2fbc17107528118a6fa4e34a">Core Banking DBA</option>
                   <option value="653a23ce2fbc17107528118a6fa4e3b0">Network Operations Lead</option>

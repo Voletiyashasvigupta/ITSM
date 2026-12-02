@@ -1,29 +1,38 @@
 package com.northstar.integration.controller;
 
 import com.northstar.integration.client.ServiceNowApiClient;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
- * REST controller for proxying incident creation, status sync, and updates to external ServiceNow.
- *
- * <p><b>Purpose:</b> Receives incident payloads from internal services (such as {@code incident-service})
- * and submits or updates them directly in ServiceNow's Table API via {@link ServiceNowApiClient}.
- *
- * <p><b>Downstream / Workflow:</b> Called on {@code POST /integration/incidents}, {@code GET /integration/incidents/{sysId}},
- * and {@code PATCH /integration/incidents/{sysId}}.
+ * REST controller for proxying incident creation, triage/lifecycle details, comments, and state updates to ServiceNow.
  */
 @RestController
 @RequestMapping("/integration/incidents")
 public class IncidentProxyController {
+    private static final Map<String, String> STATE_LABELS_TO_CODES = Map.of(
+            "new", "1",
+            "in progress", "2",
+            "in_progress", "2",
+            "on hold", "3",
+            "on_hold", "3",
+            "resolved", "6",
+            "closed", "7",
+            "canceled", "8",
+            "cancelled", "8"
+    );
+
     private final ServiceNowApiClient client;
 
     public IncidentProxyController(ServiceNowApiClient client) {
@@ -31,27 +40,110 @@ public class IncidentProxyController {
     }
 
     /**
-     * Lists live incidents directly from ServiceNow Table API.
+     * Lists live incidents directly from ServiceNow Table API with display values for assignment, state, and priority.
      */
     @GetMapping
     public List<Map<String, Object>> listIncidents(@RequestParam(value = "limit", defaultValue = "50") int limit) {
-        return client.queryRecords("incident", "ORDERBYDESCsys_created_on", limit);
+        return client.queryRecords("incident", "ORDERBYDESCsys_created_on", limit, true);
     }
 
     /**
-     * Creates an incident in ServiceNow.
+     * Creates an incident in ServiceNow and briefly waits for automated triage routing to settle.
      */
     @PostMapping
     public Map<String, Object> createIncident(@RequestBody Map<String, Object> payload) {
-        return client.createIncident(payload);
+        Map<String, Object> created = client.createIncident(payload);
+        Object sysIdObj = created.get("sys_id");
+        if (sysIdObj != null) {
+            String sysId = String.valueOf(sysIdObj);
+            waitForFlowCompletion(sysId, "eee5cb8e2fb817107528118a6fa4e3b0");
+            try {
+                return client.getRecord("incident", sysId, true);
+            } catch (Exception ignored) {
+                return created;
+            }
+        }
+        return created;
     }
 
     /**
-     * Retrieves an incident from ServiceNow by sys_id.
+     * Retrieves an incident from ServiceNow by sys_id with display values.
      */
     @GetMapping("/{sysId}")
     public Map<String, Object> getIncident(@PathVariable("sysId") String sysId) {
-        return client.getRecord("incident", sysId);
+        return client.getRecord("incident", sysId, true);
+    }
+
+    /**
+     * Returns full ServiceNow incident details including journal work notes/comments and flow executions.
+     */
+    @GetMapping("/{sysId}/lifecycle")
+    public Map<String, Object> getIncidentLifecycle(@PathVariable("sysId") String sysId) {
+        return buildLifecycleBundle(sysId);
+    }
+
+    /**
+     * Posts a comment or work note onto a ServiceNow incident and returns the refreshed lifecycle bundle.
+     */
+    @PostMapping("/{sysId}/comments")
+    public Map<String, Object> addComment(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
+        String comment = stringValue(payload.get("comment"));
+        if (comment.isBlank()) {
+            comment = stringValue(payload.get("workNotes"));
+        }
+        if (comment.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Comment text is required");
+        }
+        String field = Boolean.parseBoolean(stringValue(payload.get("internal"))) ? "work_notes" : "comments";
+        client.updateRecord("incident", sysId, Map.of(field, comment));
+        return buildLifecycleBundle(sysId);
+    }
+
+    /**
+     * Updates a ServiceNow incident's state (supporting resolution codes/notes and waiting for auto-close on Resolved).
+     */
+    @PostMapping("/{sysId}/transition")
+    public Map<String, Object> transitionIncident(
+            @PathVariable("sysId") String sysId,
+            @RequestBody Map<String, Object> payload) {
+        String rawState = stringValue(payload.get("state"));
+        if (rawState.isBlank()) {
+            rawState = stringValue(payload.get("status"));
+        }
+        String stateCode = STATE_LABELS_TO_CODES.getOrDefault(rawState.toLowerCase(), rawState);
+        if (!List.of("1", "2", "3", "6", "7", "8").contains(stateCode)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported incident state: " + rawState);
+        }
+
+        Map<String, Object> patch = new HashMap<>();
+        patch.put("state", stateCode);
+
+        if ("6".equals(stateCode) || "7".equals(stateCode)) {
+            String closeCode = stringValue(payload.get("closeCode"));
+            String closeNotes = stringValue(payload.get("closeNotes"));
+            if ("6".equals(stateCode) && closeNotes.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Resolution notes are required when resolving an incident");
+            }
+            if (!closeCode.isBlank()) {
+                patch.put("close_code", closeCode);
+            } else if ("6".equals(stateCode)) {
+                patch.put("close_code", "Solution provided");
+            }
+            if (!closeNotes.isBlank()) {
+                patch.put("close_notes", closeNotes);
+            }
+        }
+
+        String workNotes = stringValue(payload.get("workNotes"));
+        if (!workNotes.isBlank()) {
+            patch.put("work_notes", workNotes);
+        }
+
+        client.updateRecord("incident", sysId, patch);
+        if ("6".equals(stateCode)) {
+            waitForFlowCompletion(sysId, "affdf58b2fb8db107528118a6fa4e35a");
+        }
+        return buildLifecycleBundle(sysId);
     }
 
     /**
@@ -60,5 +152,50 @@ public class IncidentProxyController {
     @PatchMapping("/{sysId}")
     public Map<String, Object> updateIncident(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
         return client.updateRecord("incident", sysId, payload);
+    }
+
+    private Map<String, Object> buildLifecycleBundle(String sysId) {
+        Map<String, Object> incident = client.getRecord("incident", sysId, true);
+        List<Map<String, Object>> notes = client.queryRecords(
+                "sys_journal_field",
+                "element_id=" + sysId + "^elementINwork_notes,comments^ORDERBYDESCsys_created_on",
+                50,
+                true);
+        List<Map<String, Object>> flows = client.queryRecords(
+                "sys_flow_context",
+                "source_record=" + sysId + "^ORDERBYDESCsys_created_on",
+                10,
+                true);
+        Map<String, Object> bundle = new HashMap<>();
+        bundle.put("incident", incident);
+        bundle.put("journal", notes);
+        bundle.put("flowExecutions", flows);
+        return bundle;
+    }
+
+    private void waitForFlowCompletion(String sysId, String flowId) {
+        for (int attempt = 0; attempt < 12; attempt++) {
+            try {
+                Thread.sleep(500L);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            List<Map<String, Object>> contexts = client.queryRecords(
+                    "sys_flow_context",
+                    "source_record=" + sysId + "^flow=" + flowId + "^ORDERBYDESCsys_created_on",
+                    1,
+                    false);
+            if (!contexts.isEmpty()) {
+                String state = stringValue(contexts.get(0).get("state")).toUpperCase();
+                if ("COMPLETE".equals(state) || "ERROR".equals(state) || "CANCELLED".equals(state)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    private static String stringValue(Object raw) {
+        return raw == null ? "" : String.valueOf(raw).trim();
     }
 }

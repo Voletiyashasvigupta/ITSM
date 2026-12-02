@@ -1,5 +1,7 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { LiventoKpiGrid, type LiventoKpiItem } from './LiventoKpiGrid'
+import { ChangeLifecycleDialog } from './ChangeLifecycleDialog'
+import { useAuth } from '../auth/AuthContext'
 import PublishedWithChangesRounded from '@mui/icons-material/PublishedWithChangesRounded'
 import HourglassEmptyRounded from '@mui/icons-material/HourglassEmptyRounded'
 import CalendarTodayOutlined from '@mui/icons-material/CalendarTodayOutlined'
@@ -11,6 +13,7 @@ import { Dialog, DialogContent, DialogTitle, CircularProgress } from '@mui/mater
 
 export interface ChangeItem {
   id: string
+  sys_id?: string
   number?: string
   shortDescription?: string
   short_description?: string
@@ -20,6 +23,7 @@ export interface ChangeItem {
   state?: string | number
   status?: string
   approval?: string
+  u_cab_status?: string
   risk?: string
   priority?: string
   assignmentGroup?: string
@@ -39,9 +43,16 @@ export interface ChangeItem {
 export interface LiventoChangesViewProps {
   changes: ChangeItem[]
   isManagerAdmin?: boolean
-  onNewChange: (payload: any) => Promise<boolean>
+  onNewChange: (payload: any) => Promise<any>
   onRefresh: () => void
 }
+
+const DEFAULT_GROUPS = [
+  { sys_id: 'b85d44954a3623120004689b2d5dd60a', name: 'CAB Approval' },
+  { sys_id: '653a23ce2fbc17107528118a6fa4e3b0', name: 'Network Operations Lead' },
+  { sys_id: 'a23a63ce2fbc17107528118a6fa4e34a', name: 'Core Banking DBA' },
+  { sys_id: '4a3a63ce2fbc17107528118a6fa4e326', name: 'Hardware Support Specialist' },
+]
 
 export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
   changes,
@@ -49,17 +60,29 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
   onNewChange,
   onRefresh,
 }) => {
+  const { user, apiFetch } = useAuth()
+  const userRolesUpper = new Set<string>([
+    ...(user?.roles || []).map((r) => String(r).toUpperCase()),
+    ...(user?.role ? [String(user.role).toUpperCase()] : []),
+  ])
+  const canCreateChange =
+    isManagerAdmin ||
+    ['MANAGER', 'MANAGER_ADMIN', 'ADMIN', 'CHANGE_MANAGER', 'ITSM_MANAGER'].some((r) => userRolesUpper.has(r))
   const [filter, setFilter] = useState('All')
   const [search, setSearch] = useState('')
   const [openModal, setOpenModal] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [selectedChange, setSelectedChange] = useState<{ sysId: string; number?: string } | null>(null)
+  const [groups, setGroups] = useState<{ sys_id: string; name: string }[]>(DEFAULT_GROUPS)
+  const [templates, setTemplates] = useState<{ sys_id: string; name: string; versionId: string }[]>([])
 
   // Form state
   const [form, setForm] = useState({
     short_description: '',
     description: '',
     type: 'Normal',
+    std_change_producer_version: '',
     risk: 'Moderate',
     impact: '2 - Medium',
     priority: '3 - Moderate',
@@ -69,8 +92,40 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
     test_plan: '',
     start_date: new Date().toISOString().slice(0, 16),
     end_date: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 16),
-    assignment_group: 'b85d44954a3623120004689f2d5dd60a', // CAB Approval sys_id
+    assignment_group: '653a23ce2fbc17107528118a6fa4e3b0',
   })
+
+  useEffect(() => {
+    if (!openModal) return
+    let cancelled = false
+    void apiFetch('/api/integration/changes/metadata')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((meta) => {
+        if (cancelled || !meta) return
+        const str = (v: any) => (v && typeof v === 'object' ? String(v.display_value ?? v.value ?? '') : String(v ?? ''))
+        const val = (v: any) => (v && typeof v === 'object' ? String(v.value ?? v.display_value ?? '') : String(v ?? ''))
+        if (Array.isArray(meta.groups) && meta.groups.length > 0) {
+          const parsedGroups = meta.groups
+            .map((g: any) => ({ sys_id: val(g.sys_id), name: str(g.name) }))
+            .filter((g: any) => g.sys_id && g.name)
+          if (parsedGroups.length > 0) setGroups(parsedGroups)
+        }
+        if (Array.isArray(meta.templates)) {
+          const parsedTemplates = meta.templates
+            .map((t: any) => ({
+              sys_id: val(t.sys_id),
+              name: str(t.name),
+              versionId: val(t.current_version),
+            }))
+            .filter((t: any) => t.versionId && t.name)
+          setTemplates(parsedTemplates)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [openModal, apiFetch])
 
   const pendingCab = changes.filter((c) => (c.approval || '').toLowerCase().includes('request') || (c.state || '').toString().includes('-4')).length
   const scheduledCount = changes.filter((c) => (c.state || '').toString().includes('-2') || (c.status || '').toLowerCase().includes('sched')).length
@@ -136,20 +191,28 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
       setErrorMsg('Short description is required.')
       return
     }
-    if (!form.justification.trim()) {
+    if (form.type !== 'Standard' && !form.justification.trim()) {
       setErrorMsg('Business justification is required for CAB review.')
       return
     }
     setSubmitting(true)
     setErrorMsg('')
     try {
-      const ok = await onNewChange(form)
-      if (ok) {
+      const payload: Record<string, any> = { ...form }
+      if (user?.servicenowSysId && !payload.requested_by) {
+        payload.requested_by = user.servicenowSysId
+      }
+      if (form.type !== 'Standard' || !form.std_change_producer_version) {
+        delete payload.std_change_producer_version
+      }
+      const created = await onNewChange(payload)
+      if (created) {
         setOpenModal(false)
         setForm({
           short_description: '',
           description: '',
           type: 'Normal',
+          std_change_producer_version: '',
           risk: 'Moderate',
           impact: '2 - Medium',
           priority: '3 - Moderate',
@@ -159,8 +222,12 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
           test_plan: '',
           start_date: new Date().toISOString().slice(0, 16),
           end_date: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 16),
-          assignment_group: 'b85d44954a3623120004689f2d5dd60a',
+          assignment_group: groups[0]?.sys_id || '653a23ce2fbc17107528118a6fa4e3b0',
         })
+        const createdSysId = typeof created === 'object' ? created.sys_id || created.id : null
+        if (createdSysId) {
+          setSelectedChange({ sysId: createdSysId, number: created.number })
+        }
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to submit Change Request.')
@@ -173,11 +240,12 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
     const s = String(stateVal || '').trim()
     if (s === '-5' || s.toLowerCase() === 'new') return { label: 'New', color: 'livento-status-blue' }
     if (s === '-4' || s.toLowerCase().includes('assess')) return { label: 'Assess (CAB)', color: 'livento-status-amber' }
-    if (s === '-3' || s.toLowerCase().includes('auth')) return { label: 'Authorizing', color: 'livento-status-amber' }
+    if (s === '-3' || s.toLowerCase().includes('auth')) return { label: 'Authorize', color: 'livento-status-amber' }
     if (s === '-2' || s.toLowerCase().includes('sched')) return { label: 'Scheduled', color: 'livento-status-purple' }
     if (s === '-1' || s.toLowerCase().includes('impl')) return { label: 'Implement', color: 'livento-status-blue' }
     if (s === '0' || s.toLowerCase().includes('review')) return { label: 'Review', color: 'livento-status-emerald' }
     if (s === '3' || s.toLowerCase().includes('closed')) return { label: 'Closed', color: 'livento-status-gray' }
+    if (s === '4' || s.toLowerCase().includes('cancel')) return { label: 'Canceled', color: 'livento-status-rose' }
     return { label: s || 'Draft', color: 'livento-status-blue' }
   }
 
@@ -222,7 +290,7 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
               />
             </div>
 
-            {isManagerAdmin && (
+            {canCreateChange && (
               <button
                 type="button"
                 onClick={() => setOpenModal(true)}
@@ -248,30 +316,36 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
                 <th>CAB Approval</th>
                 <th>State</th>
                 <th>Planned Window</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
               {filteredChanges.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: '2.5rem', color: '#94a3b8' }}>
+                  <td colSpan={8} style={{ textAlign: 'center', padding: '2.5rem', color: '#94a3b8' }}>
                     No Change Requests match the current filter or search.
                   </td>
                 </tr>
               ) : (
                 filteredChanges.map((chg, idx) => {
                   const stateInfo = mapStateDisplay(chg.state || chg.status)
+                  const chgSysId = chg.sys_id || chg.id
                   const chgNum = chg.number || `CHG${String(idx + 1).padStart(7, '0')}`
                   const typeStr = chg.type || chg.changeType || 'Normal'
                   const titleStr = chg.short_description || chg.shortDescription || chg.description || 'Enterprise Infrastructure Change'
-                  const approvalStr = chg.approval || 'Not Requested'
+                  const approvalStr = chg.u_cab_status || chg.approval || 'Pending'
                   const startStr = chg.start_date || chg.plannedStartDate || chg.sys_created_on || 'TBD'
 
                   return (
-                    <tr key={chg.id || idx}>
+                    <tr
+                      key={chgSysId || idx}
+                      onClick={() => chgSysId && setSelectedChange({ sysId: chgSysId, number: chgNum })}
+                      style={{ cursor: chgSysId ? 'pointer' : 'default' }}
+                    >
                       <td>
-                        <span style={{ fontWeight: 700, color: '#1e293b' }}>{chgNum}</span>
+                        <span style={{ fontWeight: 700, color: '#2563eb' }}>{chgNum}</span>
                       </td>
-                      <td style={{ maxWidth: '300px' }}>
+                      <td style={{ maxWidth: '280px' }}>
                         <div style={{ fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {titleStr}
                         </div>
@@ -317,6 +391,17 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
                       </td>
                       <td style={{ fontSize: '0.75rem', color: '#64748b' }}>
                         {typeof startStr === 'string' ? startStr.slice(0, 16).replace('T', ' ') : 'Scheduled'}
+                      </td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          disabled={!chgSysId}
+                          onClick={() => chgSysId && setSelectedChange({ sysId: chgSysId, number: chgNum })}
+                          className="livento-pill-btn"
+                          style={{ padding: '0.3rem 0.7rem', fontSize: '0.74rem', fontWeight: 600 }}
+                        >
+                          Lifecycle &amp; CAB
+                        </button>
                       </td>
                     </tr>
                   )
@@ -411,20 +496,41 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
                   onChange={(e) => setForm({ ...form, assignment_group: e.target.value })}
                   style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
                 >
-                  <option value="b85d44954a3623120004689f2d5dd60a">CAB Approval</option>
-                  <option value="653a23ce2fbc17107528118a6fa4e3b0">Network Operations Lead</option>
-                  <option value="a23a63ce2fbc17107528118a6fa4e34a">Core Banking DBA</option>
-                  <option value="4a3a63ce2fbc17107528118a6fa4e326">Hardware Support Specialist</option>
+                  {groups.map((grp) => (
+                    <option key={grp.sys_id} value={grp.sys_id}>
+                      {grp.name}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
 
+            {form.type === 'Standard' && (
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                  Standard Change Template (Auto-Approved)
+                </label>
+                <select
+                  value={form.std_change_producer_version}
+                  onChange={(e) => setForm({ ...form, std_change_producer_version: e.target.value })}
+                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                >
+                  <option value="">None (Route to Change Manager review)</option>
+                  {templates.map((tpl) => (
+                    <option key={tpl.sys_id} value={tpl.versionId}>
+                      {tpl.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div>
               <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
-                Business Justification *
+                Business Justification {form.type !== 'Standard' ? '*' : '(Optional)'}
               </label>
               <textarea
-                required
+                required={form.type !== 'Standard'}
                 rows={2}
                 value={form.justification}
                 onChange={(e) => setForm({ ...form, justification: e.target.value })}
@@ -510,6 +616,14 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
           </form>
         </DialogContent>
       </Dialog>
+
+      <ChangeLifecycleDialog
+        open={Boolean(selectedChange)}
+        changeSysId={selectedChange?.sysId || null}
+        initialNumber={selectedChange?.number}
+        onClose={() => setSelectedChange(null)}
+        onUpdated={onRefresh}
+      />
     </div>
   )
 }

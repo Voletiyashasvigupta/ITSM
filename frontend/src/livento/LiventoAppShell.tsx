@@ -181,8 +181,12 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
       return (
         <LiventoProblemsView
           problems={problemsList}
+          isManagerAdmin={isManagerAdmin}
+          incidents={incidentsList}
           onNewProblem={onNewProblem || (async () => false)}
+          onOpenIncident={onOpenIncident}
           onRefresh={onRefresh}
+          setToast={setToast}
         />
       )
     }

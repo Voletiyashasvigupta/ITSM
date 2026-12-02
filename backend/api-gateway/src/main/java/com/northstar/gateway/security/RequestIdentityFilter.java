@@ -30,6 +30,7 @@ public class RequestIdentityFilter implements GlobalFilter, Ordered {
     private Mono<Void> forward(ServerWebExchange exchange, GatewayFilterChain chain, JwtAuthenticationToken auth) {
         ServerHttpRequest request = exchange.getRequest().mutate().headers(headers -> {
             headers.remove("X-Authenticated-User");
+            headers.remove("X-Authenticated-Username");
             headers.remove("X-ServiceNow-User-SysId");
             headers.remove("X-Authenticated-Roles");
             headers.remove("X-Authenticated-Groups");
@@ -38,6 +39,10 @@ public class RequestIdentityFilter implements GlobalFilter, Ordered {
                 String subject = auth.getToken().getSubject();
                 if (subject != null && !subject.isBlank()) {
                     headers.set("X-Authenticated-User", subject);
+                }
+                Object uname = auth.getToken().getClaims().get("username");
+                if (uname != null && !String.valueOf(uname).isBlank()) {
+                    headers.set("X-Authenticated-Username", String.valueOf(uname).trim());
                 }
                 Object snSysId = auth.getToken().getClaims().get("servicenow_sys_id");
                 if (snSysId != null) {
