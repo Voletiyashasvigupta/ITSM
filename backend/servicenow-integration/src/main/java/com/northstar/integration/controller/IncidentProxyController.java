@@ -4,12 +4,14 @@ import com.northstar.integration.client.ServiceNowApiClient;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,6 +33,32 @@ public class IncidentProxyController {
             "closed", "7",
             "canceled", "8",
             "cancelled", "8"
+    );
+
+    private static final Set<String> RESOLVER_ROLES = Set.of(
+            "MANAGER", "MANAGER_ADMIN", "ITSM_MANAGER", "ITSM_ANALYST", "CHANGE_MANAGER", "ADMIN"
+    );
+
+    private static final Map<String, String> KNOWN_USER_FULL_NAMES = Map.of(
+            "aarav", "aarav sharma",
+            "neha", "neha kulkarni",
+            "rohan", "rohan mehta",
+            "daniel", "daniel hayes",
+            "sarah", "sarah jenkins",
+            "yashasvi", "yashasvi",
+            "sanchit", "sanchit cab",
+            "sravanthi", "sravanthi cab"
+    );
+
+    private static final Map<String, String> UNASSIGNED_GROUP_LEAD_USERNAMES = Map.of(
+            "service desk tier 1", "aarav",
+            "b03a23ce2fbc17107528118a6fa4e371", "aarav",
+            "core banking dba", "neha",
+            "a23a63ce2fbc17107528118a6fa4e34a", "neha",
+            "network operations lead", "rohan",
+            "653a23ce2fbc17107528118a6fa4e3b0", "rohan",
+            "hardware support specialist", "daniel",
+            "4a3a63ce2fbc17107528118a6fa4e326", "daniel"
     );
 
     private final ServiceNowApiClient client;
@@ -101,11 +129,18 @@ public class IncidentProxyController {
 
     /**
      * Updates a ServiceNow incident's state (supporting resolution codes/notes and waiting for auto-close on Resolved).
+     * Restricted to the assigned manager/assignee of the incident.
      */
     @PostMapping("/{sysId}/transition")
     public Map<String, Object> transitionIncident(
             @PathVariable("sysId") String sysId,
+            @RequestHeader(value = "X-Authenticated-Username", required = false) String callerUsername,
+            @RequestHeader(value = "X-ServiceNow-User-SysId", required = false) String callerSnSysId,
+            @RequestHeader(value = "X-Authenticated-Roles", required = false) String callerRoles,
+            @RequestHeader(value = "X-Authenticated-Groups", required = false) String callerGroups,
             @RequestBody Map<String, Object> payload) {
+        assertAssignedManager(sysId, callerUsername, callerSnSysId, callerRoles, callerGroups);
+
         String rawState = stringValue(payload.get("state"));
         if (rawState.isBlank()) {
             rawState = stringValue(payload.get("status"));
@@ -147,11 +182,124 @@ public class IncidentProxyController {
     }
 
     /**
-     * Updates an incident in ServiceNow by sys_id.
+     * Updates an incident in ServiceNow by sys_id. Restricted to the assigned manager/assignee.
      */
     @PatchMapping("/{sysId}")
-    public Map<String, Object> updateIncident(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
+    public Map<String, Object> updateIncident(
+            @PathVariable("sysId") String sysId,
+            @RequestHeader(value = "X-Authenticated-Username", required = false) String callerUsername,
+            @RequestHeader(value = "X-ServiceNow-User-SysId", required = false) String callerSnSysId,
+            @RequestHeader(value = "X-Authenticated-Roles", required = false) String callerRoles,
+            @RequestHeader(value = "X-Authenticated-Groups", required = false) String callerGroups,
+            @RequestBody Map<String, Object> payload) {
+        assertAssignedManager(sysId, callerUsername, callerSnSysId, callerRoles, callerGroups);
         return client.updateRecord("incident", sysId, payload);
+    }
+
+    private void assertAssignedManager(
+            String sysId,
+            String callerUsername,
+            String callerSnSysId,
+            String callerRoles,
+            String callerGroups) {
+        String uname = stringValue(callerUsername).toLowerCase();
+        if (uname.isBlank() || !hasResolverRole(callerRoles)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Only the assigned manager can edit or transition this incident.");
+        }
+
+        Map<String, Object> current = client.getRecord("incident", sysId, true);
+        String assignedToSysId = snFieldValue(current.get("assigned_to"));
+        String assignedToName = snFieldDisplay(current.get("assigned_to"));
+        String assignmentGroupSysId = snFieldValue(current.get("assignment_group"));
+        String assignmentGroupName = snFieldDisplay(current.get("assignment_group"));
+
+        String resolvedSnSysId = stringValue(callerSnSysId);
+        if (resolvedSnSysId.isBlank()) {
+            try {
+                resolvedSnSysId = stringValue(client.resolveUserSysId(uname));
+            } catch (RuntimeException ignored) {
+                resolvedSnSysId = "";
+            }
+        }
+
+        boolean hasExplicitAssignee = !assignedToSysId.isBlank()
+                || (!assignedToName.isBlank() && !"unassigned".equalsIgnoreCase(assignedToName));
+        if (hasExplicitAssignee) {
+            String knownFullName = KNOWN_USER_FULL_NAMES.getOrDefault(uname, "");
+            boolean matchesAssignee = (!resolvedSnSysId.isBlank() && resolvedSnSysId.equalsIgnoreCase(assignedToSysId))
+                    || uname.equalsIgnoreCase(assignedToName)
+                    || (!knownFullName.isBlank() && knownFullName.equalsIgnoreCase(assignedToName));
+            if (!matchesAssignee) {
+                String ownerLabel = !assignedToName.isBlank() ? assignedToName : assignedToSysId;
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "Only the assigned manager (" + ownerLabel + ") can edit or transition this incident.");
+            }
+            return;
+        }
+
+        String groupLead = UNASSIGNED_GROUP_LEAD_USERNAMES.getOrDefault(
+                assignmentGroupSysId.toLowerCase(),
+                UNASSIGNED_GROUP_LEAD_USERNAMES.getOrDefault(assignmentGroupName.toLowerCase(), ""));
+        boolean matchesGroup = (!groupLead.isBlank() && uname.equalsIgnoreCase(groupLead))
+                || hasMatchingGroup(callerGroups, assignmentGroupName);
+        if (!matchesGroup) {
+            String groupLabel = !assignmentGroupName.isBlank() ? assignmentGroupName : "this incident";
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Only the assigned manager for " + groupLabel + " can edit or transition this incident.");
+        }
+    }
+
+    private static boolean hasResolverRole(String callerRoles) {
+        if (callerRoles == null || callerRoles.isBlank()) {
+            return false;
+        }
+        for (String token : callerRoles.split(",")) {
+            if (RESOLVER_ROLES.contains(token.trim().toUpperCase())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasMatchingGroup(String callerGroups, String assignmentGroupName) {
+        if (callerGroups == null || callerGroups.isBlank()
+                || assignmentGroupName == null || assignmentGroupName.isBlank()) {
+            return false;
+        }
+        for (String token : callerGroups.split(",")) {
+            if (assignmentGroupName.equalsIgnoreCase(token.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String snFieldValue(Object raw) {
+        if (raw instanceof Map<?, ?> map) {
+            Object val = map.get("value");
+            if (val != null && !String.valueOf(val).isBlank()) {
+                return String.valueOf(val).trim();
+            }
+            Object disp = map.get("display_value");
+            return disp == null ? "" : String.valueOf(disp).trim();
+        }
+        return stringValue(raw);
+    }
+
+    private static String snFieldDisplay(Object raw) {
+        if (raw instanceof Map<?, ?> map) {
+            Object disp = map.get("display_value");
+            if (disp != null && !String.valueOf(disp).isBlank()) {
+                return String.valueOf(disp).trim();
+            }
+            Object val = map.get("value");
+            return val == null ? "" : String.valueOf(val).trim();
+        }
+        return stringValue(raw);
     }
 
     private Map<String, Object> buildLifecycleBundle(String sysId) {

@@ -62,6 +62,7 @@ import type { PortalUser } from './auth/AuthContext'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { LiventoAppShell } from './livento/LiventoAppShell'
 import { IncidentLifecycleCard } from './livento/IncidentLifecycleCard'
+import { canManageAssignedIncident } from './livento/incidentPermissions'
 import { EmployeeDashboard } from './requests/EmployeeDashboard'
 import { ServiceCatalogView } from './requests/ServiceCatalogView'
 import { ServiceDetailView } from './requests/ServiceDetailView'
@@ -163,7 +164,9 @@ type IncidentRecord = {
   urgency?: string
   priority: string
   assignedTo?: string
+  assignedToSysId?: string
   assignmentGroup?: string | null
+  assignmentGroupSysId?: string | null
   closeCode?: string
   closeNotes?: string
   linkedProblemId?: string
@@ -803,7 +806,9 @@ export default function App() {
               reporterId: snDisp(i.caller_id) || 'System Administrator',
               category: snDisp(i.category) || snVal(i.category) || 'Software',
               assignmentGroup: snDisp(i.assignment_group) || '',
+              assignmentGroupSysId: snVal(i.assignment_group) || '',
               assignedTo: snDisp(i.assigned_to) || '',
+              assignedToSysId: snVal(i.assigned_to) || '',
               closeCode: snDisp(i.close_code) || '',
               closeNotes: snDisp(i.close_notes) || '',
               createdAt: snVal(i.sys_created_on) || new Date().toISOString(),
@@ -1805,7 +1810,9 @@ export default function App() {
         parentIncidentNumber: snDisp(raw.parent),
         priority: priorityLabel,
         assignmentGroup: snDisp(raw.assignment_group),
+        assignmentGroupSysId: snVal(raw.assignment_group),
         assignedTo: snDisp(raw.assigned_to),
+        assignedToSysId: snVal(raw.assigned_to),
         closeCode: snDisp(raw.close_code),
         closeNotes: snDisp(raw.close_notes).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
         linkedProblemId: snVal(raw.u_problem_id),
@@ -2108,7 +2115,7 @@ export default function App() {
               incident={incidentDetail.incident}
               comments={incidentDetail.comments}
               flowExecutions={incidentDetail.flowExecutions}
-              canTransition={isManagerAdmin}
+              canTransition={canManageAssignedIncident(user, incidentDetail.incident)}
               busy={incidentActionBusy}
               onTransition={(targetState) => void updateIncidentStatus(targetState)}
               onFocusResolve={() => {
@@ -2197,7 +2204,7 @@ export default function App() {
               ) : null
             })()}
 
-            {isManagerAdmin && (
+            {canManageAssignedIncident(user, incidentDetail.incident) ? (
               <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
                   <FormControl sx={{ minWidth: 220 }} size="small" disabled={incidentActionBusy}>
@@ -2254,7 +2261,12 @@ export default function App() {
                   </Box>
                 )}
               </Box>
-            )}
+            ) : !['Resolved', 'Closed', 'Canceled'].includes(incidentDetail.incident.state || '') ? (
+              <Alert severity="info" sx={{ mt: 2 }}>
+                Incident editing, state transitions, and resolution are restricted to the assigned manager (
+                {incidentDetail.incident.assignedTo || incidentDetail.incident.assignmentGroup || 'Unassigned'}).
+              </Alert>
+            ) : null}
 
             <Divider sx={{ my: 3 }} />
             <Typography variant="h6">Comments & Activity</Typography>

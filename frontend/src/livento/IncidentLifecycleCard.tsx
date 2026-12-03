@@ -418,58 +418,68 @@ export const IncidentLifecycleCard: React.FC<IncidentLifecycleProps> = ({
           })}
         </Box>
 
-        {canTransition && !isClosed && !isCanceled && isServiceNowTicket && onTransition && (
-          <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-            {!isInProgress && !isResolved && (
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<PlayArrowRounded />}
-                disabled={busy}
-                onClick={() => onTransition('In Progress')}
-                sx={{ textTransform: 'none', borderRadius: '999px' }}
-              >
-                Start Work
-              </Button>
-            )}
-            {!isOnHold && !isResolved && (
-              <Button
-                size="small"
-                variant="outlined"
-                color="warning"
-                startIcon={<PauseCircleOutlineRounded />}
-                disabled={busy}
-                onClick={() => onTransition('On Hold')}
-                sx={{ textTransform: 'none', borderRadius: '999px' }}
-              >
-                Put On Hold
-              </Button>
-            )}
-            {isOnHold && (
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<PlayArrowRounded />}
-                disabled={busy}
-                onClick={() => onTransition('In Progress')}
-                sx={{ textTransform: 'none', borderRadius: '999px' }}
-              >
-                Resume Work
-              </Button>
-            )}
-            {!isResolved && onFocusResolve && (
-              <Button
-                size="small"
-                variant="contained"
-                color="success"
-                disabled={busy}
-                onClick={onFocusResolve}
-                sx={{ textTransform: 'none', borderRadius: '999px' }}
-              >
-                Resolve &amp; Auto-Close
-              </Button>
-            )}
-          </Box>
+        {!isClosed && !isCanceled && isServiceNowTicket && (
+          canTransition && onTransition ? (
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+              {!isInProgress && !isResolved && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<PlayArrowRounded />}
+                  disabled={busy}
+                  onClick={() => onTransition('In Progress')}
+                  sx={{ textTransform: 'none', borderRadius: '999px' }}
+                >
+                  Start Work
+                </Button>
+              )}
+              {!isOnHold && !isResolved && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="warning"
+                  startIcon={<PauseCircleOutlineRounded />}
+                  disabled={busy}
+                  onClick={() => onTransition('On Hold')}
+                  sx={{ textTransform: 'none', borderRadius: '999px' }}
+                >
+                  Put On Hold
+                </Button>
+              )}
+              {isOnHold && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  startIcon={<PlayArrowRounded />}
+                  disabled={busy}
+                  onClick={() => onTransition('In Progress')}
+                  sx={{ textTransform: 'none', borderRadius: '999px' }}
+                >
+                  Resume Work
+                </Button>
+              )}
+              {!isResolved && onFocusResolve && (
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="success"
+                  disabled={busy}
+                  onClick={onFocusResolve}
+                  sx={{ textTransform: 'none', borderRadius: '999px' }}
+                >
+                  Resolve &amp; Auto-Close
+                </Button>
+              )}
+            </Box>
+          ) : (
+            <Chip
+              size="small"
+              variant="outlined"
+              color="default"
+              label={`Assigned Manager Only · ${incident.assignedTo || incident.assignmentGroup || 'Unassigned'}`}
+              sx={{ fontSize: '0.72rem', bgcolor: '#ffffff', color: '#475569' }}
+            />
+          )
         )}
       </Box>
     </Box>
