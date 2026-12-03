@@ -64,7 +64,7 @@ export type PortalUser = {
 type LoginResponse = { accessToken: string; user: PortalUser }
 
 /** Server response payload returned by POST /api/auth/register. */
-type RegistrationResponse = { status: string }
+type RegistrationResponse = { status: string; username?: string }
 
 /** Cached session state used to restore an administrator's identity after user impersonation. */
 type ImpersonationSession = { accessToken: string; user: PortalUser }

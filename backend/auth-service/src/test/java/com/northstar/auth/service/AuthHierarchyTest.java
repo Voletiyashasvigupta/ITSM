@@ -1,6 +1,8 @@
 package com.northstar.auth.service;
 
 import com.northstar.auth.dto.AuthModels.AccessAssignment;
+import com.northstar.auth.dto.AuthModels.RegisterInput;
+import com.northstar.auth.dto.AuthModels.RegistrationResponse;
 import com.northstar.auth.dto.AuthModels.SubordinateSummary;
 import com.northstar.auth.dto.AuthModels.UserSummary;
 import com.northstar.auth.entity.EmployeeDepartment;
@@ -52,17 +54,17 @@ class AuthHierarchyTest {
         UUID leadId = UUID.randomUUID();
         UUID empId = UUID.randomUUID();
 
-        PortalUser manager = new PortalUser("EMP-00001", "sarah.jenkins", "Sarah Jenkins", "sarah@company.com", "hash", PortalRole.MANAGER_ADMIN, true);
+        PortalUser manager = new PortalUser("EMP-00001", "sarah", "Sarah Jenkins", "sarah@company.com", "hash", PortalRole.MANAGER_ADMIN, true);
         setField(manager, "id", managerId);
         manager.setOrgGroup(OrganizationalGroup.COMPANY_INFRASTRUCTURE);
 
-        PortalUser lead = new PortalUser("EMP-00002", "alex.rivera", "Alex Rivera", "alex@company.com", "hash", PortalRole.MANAGER, true);
+        PortalUser lead = new PortalUser("EMP-00002", "alex", "Alex Rivera", "alex@company.com", "hash", PortalRole.MANAGER, true);
         setField(lead, "id", leadId);
         lead.setManagerId(managerId);
         lead.setManagerName("Sarah Jenkins");
         lead.setOrgGroup(OrganizationalGroup.COMPANY_INFRASTRUCTURE);
 
-        PortalUser emp = new PortalUser("EMP-00003", "david.kim", "David Kim", "david@company.com", "hash", PortalRole.EMPLOYEE, true);
+        PortalUser emp = new PortalUser("EMP-00003", "david", "David Kim", "david@company.com", "hash", PortalRole.EMPLOYEE, true);
         setField(emp, "id", empId);
         emp.setManagerId(leadId);
         emp.setManagerName("Alex Rivera");
@@ -131,6 +133,25 @@ class AuthHierarchyTest {
                 authService.assignAccess(userAId, assignment, UUID.randomUUID())
         );
         assertTrue(ex.getMessage().contains("Circular reporting hierarchy detected"));
+    }
+
+    @Test
+    void testRegisterDerivesFirstNameUsernameAndDeduplicatesCollisions() {
+        when(passwords.encode(anyString())).thenReturn("encoded-pass");
+        when(users.existsByEmail(anyString())).thenReturn(false);
+        when(users.existsByEmployeeIdIgnoreCase(anyString())).thenReturn(false);
+        when(users.existsByUsernameIgnoreCase("priya")).thenReturn(false);
+        when(users.save(any(PortalUser.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        RegistrationResponse first = authService.register(new RegisterInput(
+                "Priya Verma", null, null, "priya.verma@northstar.local", "NorthstarLocal2026!"));
+        assertEquals("priya", first.username());
+
+        when(users.existsByUsernameIgnoreCase("priya")).thenReturn(true);
+        when(users.existsByUsernameIgnoreCase("priya2")).thenReturn(false);
+        RegistrationResponse second = authService.register(new RegisterInput(
+                "Priya Kapoor", "", null, "priya.kapoor@northstar.local", "NorthstarLocal2026!"));
+        assertEquals("priya2", second.username());
     }
 
     private void setField(Object target, String fieldName, Object value) {

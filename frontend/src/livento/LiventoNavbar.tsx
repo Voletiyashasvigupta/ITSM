@@ -39,6 +39,7 @@ export type LiventoTab =
   | 'Changes'
   | 'Problems'
   | 'ServiceNow Sync'
+  | 'User access'
 
 export interface LiventoNavbarProps {
   activeTab: string
@@ -94,6 +95,10 @@ export const LiventoNavbar: React.FC<LiventoNavbarProps> = ({
   const [profileAnchor, setProfileAnchor] = useState<HTMLElement | null>(null)
   const [notifFilter, setNotifFilter] = useState<'all' | 'requests' | 'incidents' | 'approvals'>('all')
 
+  const isAdmin =
+    user?.role === 'MANAGER_ADMIN' ||
+    (Array.isArray(user?.roles) && user.roles.includes('MANAGER_ADMIN'))
+
   const tabs = [
     { key: 'Dashboard', label: 'Dashboard' },
     { key: 'Incidents', label: 'Incidents' },
@@ -103,6 +108,7 @@ export const LiventoNavbar: React.FC<LiventoNavbarProps> = ({
     { key: 'Changes', label: 'Changes' },
     { key: 'Problems', label: 'Problems' },
     { key: 'ServiceNow Sync', label: 'ServiceNow Sync' },
+    ...(isAdmin ? [{ key: 'User access', label: 'User Access' }] : []),
   ]
 
   const initials = user?.fullName
@@ -648,7 +654,18 @@ export const LiventoNavbar: React.FC<LiventoNavbarProps> = ({
                 </Typography>
               </Box>
               <Divider />
-              {user.role === 'MANAGER_ADMIN' && onTestAsUser && (
+              {isAdmin && (
+                <MenuItem
+                  onClick={() => {
+                    setProfileAnchor(null)
+                    onTabChange('User access')
+                  }}
+                  sx={{ borderRadius: 2, fontSize: 12.5 }}
+                >
+                  User access &amp; roles
+                </MenuItem>
+              )}
+              {isAdmin && onTestAsUser && (
                 <MenuItem
                   onClick={() => {
                     setProfileAnchor(null)

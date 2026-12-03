@@ -83,7 +83,7 @@ public class PortalUser {
     public PortalUser(String employeeId, String username, String fullName, String email, String passwordHash, PortalRole role, boolean active) {
         this.id = UUID.randomUUID();
         this.employeeId = (employeeId != null && !employeeId.isBlank()) ? employeeId.trim().toUpperCase() : deriveEmployeeId();
-        this.username = (username != null && !username.isBlank()) ? username.trim().toLowerCase() : deriveUsername(email);
+        this.username = (username != null && !username.isBlank()) ? username.trim().toLowerCase() : deriveFirstNameUsername(fullName, email);
         this.fullName = fullName;
         this.email = email;
         this.passwordHash = passwordHash;
@@ -106,15 +106,28 @@ public class PortalUser {
     }
 
     /**
-     * Legacy constructor deriving username from corporate email prefix.
+     * Legacy constructor deriving username from the user's first name (falling back to email prefix).
      */
     public PortalUser(String fullName, String email, String passwordHash, PortalRole role, boolean active) {
-        this(null, deriveUsername(email), fullName, email, passwordHash, role, active);
+        this(null, deriveFirstNameUsername(fullName, email), fullName, email, passwordHash, role, active);
     }
 
-    private static String deriveUsername(String email) {
+    private static String deriveFirstNameUsername(String fullName, String email) {
+        if (fullName != null && !fullName.isBlank()) {
+            String firstToken = fullName.trim().split("[\\s._-]+")[0]
+                    .toLowerCase()
+                    .replaceAll("[^a-z0-9]", "");
+            if (!firstToken.isBlank()) {
+                return firstToken;
+            }
+        }
         if (email != null && email.contains("@")) {
-            return email.substring(0, email.indexOf('@')).trim().toLowerCase();
+            String prefix = email.substring(0, email.indexOf('@')).trim().split("[\\s._+-]+")[0]
+                    .toLowerCase()
+                    .replaceAll("[^a-z0-9]", "");
+            if (!prefix.isBlank()) {
+                return prefix;
+            }
         }
         return "user_" + UUID.randomUUID().toString().substring(0, 8);
     }
@@ -130,7 +143,7 @@ public class PortalUser {
     void beforeInsert() {
         if (id == null) id = UUID.randomUUID();
         if (employeeId == null || employeeId.isBlank()) employeeId = deriveEmployeeId();
-        if (username == null || username.isBlank()) username = deriveUsername(email);
+        if (username == null || username.isBlank()) username = deriveFirstNameUsername(fullName, email);
         if (createdAt == null) createdAt = Instant.now();
     }
 
@@ -178,6 +191,9 @@ public class PortalUser {
 
     /** @param username New unique login username. */
     public void setUsername(String username) { this.username = username != null ? username.trim().toLowerCase() : null; }
+
+    /** @param fullName Updated display name. */
+    public void setFullName(String fullName) { this.fullName = fullName; }
 
     /** @param role New portal security role. */
     public void setRole(PortalRole role) { this.role = role; }

@@ -1920,6 +1920,7 @@ export default function App() {
         else if (page === 'Changes') { setSelectedService(null); setRequestFields({}); setActive('Changes'); navigate(isManagerAdmin ? '/manage/changes' : '/changes') }
         else if (page === 'Problems') { setSelectedService(null); setRequestFields({}); setActive('Problems'); navigate(isManagerAdmin ? '/manage/problems' : '/problems') }
         else if (page === 'ServiceNow Sync') { setSelectedService(null); setRequestFields({}); setActive('ServiceNow Sync'); navigate('/servicenow') }
+        else if (page === 'User access') { setSelectedService(null); setRequestFields({}); setActive('User access'); navigate('/access') }
         else if (page === 'Dashboard') { setSelectedService(null); setRequestFields({}); setActive(isManagerAdmin ? 'Admin dashboard' : 'Dashboard'); navigate('/') }
         else { setSelectedService(null); setRequestFields({}); setActive(page) }
       }}

@@ -6,8 +6,10 @@ import com.northstar.auth.repository.PortalUserRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Startup component that seeds or updates the primary bootstrap administrator account.
@@ -20,6 +22,7 @@ import org.springframework.stereotype.Component;
  * incoming traffic is served.
  */
 @Component
+@Order(1)
 public class BootstrapAdmin implements ApplicationRunner {
     private final PortalUserRepository users;
     private final PasswordEncoder passwords;
@@ -43,13 +46,13 @@ public class BootstrapAdmin implements ApplicationRunner {
      * @param name Admin display name configured via {@code bootstrap.admin.full-name}.
      */
     public BootstrapAdmin(PortalUserRepository users, PasswordEncoder passwords,
-            @Value("${bootstrap.admin.username:admin}") String username,
+            @Value("${bootstrap.admin.username:yashasvi}") String username,
             @Value("${bootstrap.admin.email:}") String email,
             @Value("${bootstrap.admin.password:}") String password,
-            @Value("${bootstrap.admin.full-name:Northstar Administrator}") String name) {
+            @Value("${bootstrap.admin.full-name:Yashasvi}") String name) {
         this.users = users;
         this.passwords = passwords;
-        this.username = (username != null && !username.isBlank()) ? username.trim().toLowerCase() : "admin";
+        this.username = (username != null && !username.isBlank()) ? username.trim().toLowerCase() : "yashasvi";
         this.email = email.trim().toLowerCase();
         this.password = password;
         this.name = name;
@@ -66,24 +69,50 @@ public class BootstrapAdmin implements ApplicationRunner {
      * @param args Startup application arguments.
      */
     @Override
+    @Transactional
     public void run(ApplicationArguments args) {
         if (email.isBlank() && password.isBlank()) return;
         if (email.isBlank() || password.length() < 12) {
             throw new IllegalStateException("Set BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD (at least 12 characters)");
         }
-        users.findByEmail(email).or(() -> users.findByUsernameIgnoreCase(username)).ifPresentOrElse(user -> {
-            if (user.getUsername() == null || user.getUsername().isBlank()) {
-                user.setUsername(username);
+        PortalUser admin = users.findByEmployeeIdIgnoreCase("EMP-00001")
+                .or(() -> users.findByEmail(email))
+                .or(() -> users.findByUsernameIgnoreCase(username))
+                .orElse(null);
+
+        // If another user currently holds the configured admin username, move it aside to free it for EMP-00001
+        users.findByUsernameIgnoreCase(username).ifPresent(conflict -> {
+            if (admin == null || !conflict.getId().equals(admin.getId())) {
+                String replacement = nextAvailableSuffix(username);
+                conflict.setUsername(replacement);
+                users.saveAndFlush(conflict);
             }
-            if (user.getEmployeeId() == null || user.getEmployeeId().isBlank()) {
-                user.setEmployeeId("EMP-00001");
-            }
-            user.setPasswordHash(passwords.encode(password));
-            user.setActive(true);
-            user.setRole(PortalRole.MANAGER_ADMIN);
-            users.save(user);
-        }, () -> {
-            users.save(new PortalUser("EMP-00001", username, name, email, passwords.encode(password), PortalRole.MANAGER_ADMIN, true));
         });
+
+        if (admin != null) {
+            admin.setUsername(username);
+            if (name != null && !name.isBlank()) {
+                admin.setFullName(name.trim());
+            }
+            if (admin.getEmployeeId() == null || admin.getEmployeeId().isBlank()) {
+                admin.setEmployeeId("EMP-00001");
+            }
+            admin.setPasswordHash(passwords.encode(password));
+            admin.setActive(true);
+            admin.setRole(PortalRole.MANAGER_ADMIN);
+            users.saveAndFlush(admin);
+        } else {
+            users.saveAndFlush(new PortalUser("EMP-00001", username, name, email, passwords.encode(password), PortalRole.MANAGER_ADMIN, true));
+        }
+    }
+
+    private String nextAvailableSuffix(String base) {
+        for (int i = 2; i < 1000; i++) {
+            String candidate = base + i;
+            if (!users.existsByUsernameIgnoreCase(candidate)) {
+                return candidate;
+            }
+        }
+        return base + "_user";
     }
 }

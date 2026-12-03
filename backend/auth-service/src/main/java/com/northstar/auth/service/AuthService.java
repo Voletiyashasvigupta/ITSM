@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -76,9 +77,10 @@ public class AuthService {
     @Transactional
     public RegistrationResponse register(RegisterInput input) {
         String email = normalizeEmail(input.email());
+        String fullName = input.fullName().trim();
         String username = (input.username() != null && !input.username().isBlank())
                 ? normalizeUsername(input.username())
-                : deriveUsername(email);
+                : ensureUniqueUsername(deriveFirstNameUsername(fullName, email));
         String employeeId = (input.employeeId() != null && !input.employeeId().isBlank())
                 ? input.employeeId().trim().toUpperCase()
                 : generateEmployeeId();
@@ -87,7 +89,7 @@ public class AuthService {
         if (users.existsByUsernameIgnoreCase(username)) throw new ResponseStatusException(HttpStatus.CONFLICT, "An account with this username already exists");
         if (users.existsByEmployeeIdIgnoreCase(employeeId)) throw new ResponseStatusException(HttpStatus.CONFLICT, "An account with this employee ID already exists");
         try {
-            PortalUser user = users.save(new PortalUser(employeeId, username, input.fullName().trim(), email, passwords.encode(input.password()), null, false));
+            PortalUser user = users.save(new PortalUser(employeeId, username, fullName, email, passwords.encode(input.password()), null, false));
             serviceNowSyncClient.syncUserAsync(user.getUsername(), user.getFullName(), user.getEmail(), "GENERAL", null);
             return new RegistrationResponse(user.getId(), user.getEmployeeId(), user.getUsername(), user.getFullName(), user.getEmail(), "PENDING_ROLE_ASSIGNMENT", user.getCreatedAt());
         } catch (DataIntegrityViolationException race) {
@@ -112,7 +114,7 @@ public class AuthService {
         }
 
         // Live identity, groups, and roles retrieval from ServiceNow
-        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(user.getUsername());
+        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(resolveServiceNowIdentifier(user));
         String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
         List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
                 ? list.stream().map(Object::toString).toList()
@@ -140,7 +142,7 @@ public class AuthService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You are already signed in as this user");
         }
 
-        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(target.getUsername());
+        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(resolveServiceNowIdentifier(target));
         String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
         List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
                 ? list.stream().map(Object::toString).toList()
@@ -159,11 +161,7 @@ public class AuthService {
     private TokenResponse issueToken(PortalUser user, UUID impersonatedBy, String snSysId, List<String> snRoles, List<String> snGroups) {
         Instant now = Instant.now();
         Instant expires = now.plus(ttlMinutes, ChronoUnit.MINUTES);
-        List<String> rolesList = (snRoles != null && !snRoles.isEmpty())
-                ? snRoles
-                : (user.getRole() == PortalRole.MANAGER_ADMIN
-                        ? List.of("MANAGER_ADMIN", "MANAGER", "ADMIN")
-                        : List.of(user.getRole() != null ? user.getRole().name() : "EMPLOYEE"));
+        List<String> rolesList = resolveEffectiveRoles(user, snRoles);
 
         JwtClaimsSet.Builder claimsBuilder = JwtClaimsSet.builder()
                 .issuer(issuer)
@@ -213,15 +211,15 @@ public class AuthService {
     @Transactional(readOnly = true)
     public AuthenticatedUser currentUser(UUID id) {
         PortalUser user = findUser(id);
-        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(user.getUsername());
+        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(resolveServiceNowIdentifier(user));
         String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
         List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
                 ? list.stream().map(Object::toString).toList()
-                : (user.getRole() == PortalRole.MANAGER_ADMIN ? List.of("MANAGER_ADMIN", "MANAGER", "ADMIN") : List.of(user.getRole() != null ? user.getRole().name() : "EMPLOYEE"));
+                : List.of();
         List<String> snGroups = snIdentity.get("groups") instanceof List<?> gList
                 ? gList.stream().map(Object::toString).toList()
                 : List.of();
-        return authenticated(user, snSysId, snRoles, snGroups);
+        return authenticated(user, snSysId, resolveEffectiveRoles(user, snRoles), snGroups);
     }
 
     /**
@@ -328,7 +326,7 @@ public class AuthService {
         String fullName = input.fullName().trim();
         String username = (input.username() != null && !input.username().isBlank())
                 ? normalizeUsername(input.username())
-                : deriveUsername(email);
+                : ensureUniqueUsername(deriveFirstNameUsername(fullName, email));
         String employeeId = (input.employeeId() != null && !input.employeeId().isBlank())
                 ? input.employeeId().trim().toUpperCase()
                 : generateEmployeeId();
@@ -479,11 +477,7 @@ public class AuthService {
     }
 
     private static AuthenticatedUser authenticated(PortalUser user, String snSysId, List<String> rolesList, List<String> groupsList) {
-        List<String> roles = (rolesList != null && !rolesList.isEmpty())
-                ? rolesList
-                : (user.getRole() == PortalRole.MANAGER_ADMIN
-                        ? List.of("MANAGER_ADMIN", "MANAGER", "ADMIN")
-                        : List.of(user.getRole() != null ? user.getRole().name() : "EMPLOYEE"));
+        List<String> roles = resolveEffectiveRoles(user, rolesList);
         return new AuthenticatedUser(
                 user.getId(),
                 user.getEmployeeId(),
@@ -500,6 +494,30 @@ public class AuthService {
                 groupsList != null ? groupsList : List.of());
     }
 
+    private static List<String> resolveEffectiveRoles(PortalUser user, List<String> snRoles) {
+        Set<String> merged = new LinkedHashSet<>();
+        if (user.getRole() == PortalRole.MANAGER_ADMIN) {
+            merged.add("MANAGER_ADMIN");
+            merged.add("MANAGER");
+            merged.add("ADMIN");
+        } else if (user.getRole() == PortalRole.MANAGER) {
+            merged.add("MANAGER");
+        } else {
+            merged.add("EMPLOYEE");
+        }
+        if (snRoles != null) {
+            for (String role : snRoles) {
+                if (role == null || role.isBlank()) continue;
+                String norm = role.trim().toUpperCase();
+                if ("EMPLOYEE".equals(norm) && user.getRole() != null && user.getRole() != PortalRole.EMPLOYEE) {
+                    continue;
+                }
+                merged.add(norm);
+            }
+        }
+        return new ArrayList<>(merged);
+    }
+
     private String generateEmployeeId() {
         for (int i = 0; i < 15; i++) {
             String candidate = "EMP-" + String.format("%05d", (int)(Math.random() * 90000) + 10000);
@@ -512,10 +530,52 @@ public class AuthService {
         return username.trim().toLowerCase();
     }
 
-    private static String deriveUsername(String email) {
+    private static String resolveServiceNowIdentifier(PortalUser user) {
+        if ("EMP-00001".equalsIgnoreCase(user.getEmployeeId())
+                || "admin@northstar.local".equalsIgnoreCase(user.getEmail())) {
+            return "admin";
+        }
+        return user.getUsername();
+    }
+
+    /**
+     * Derives the lowercase first-name username base from the user's full name,
+     * falling back to the email prefix only if no alphabetic/numeric name token exists.
+     */
+    public static String deriveFirstNameUsername(String fullName, String email) {
+        if (fullName != null && !fullName.isBlank()) {
+            String firstToken = fullName.trim().split("[\\s._-]+")[0]
+                    .toLowerCase()
+                    .replaceAll("[^a-z0-9]", "");
+            if (!firstToken.isBlank()) {
+                return firstToken;
+            }
+        }
         if (email != null && email.contains("@")) {
-            return email.substring(0, email.indexOf('@')).trim().toLowerCase();
+            String prefix = email.substring(0, email.indexOf('@')).trim().split("[\\s._+-]+")[0]
+                    .toLowerCase()
+                    .replaceAll("[^a-z0-9]", "");
+            if (!prefix.isBlank()) {
+                return prefix;
+            }
         }
         return "user_" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    /**
+     * Returns {@code base} if available, or appends sequential digits ({@code base2}, {@code base3}, ...) until unique.
+     */
+    public String ensureUniqueUsername(String base) {
+        String cleanBase = (base == null || base.isBlank()) ? "user" : normalizeUsername(base);
+        if (!users.existsByUsernameIgnoreCase(cleanBase)) {
+            return cleanBase;
+        }
+        for (int suffix = 2; suffix < 1000; suffix++) {
+            String candidate = cleanBase + suffix;
+            if (!users.existsByUsernameIgnoreCase(candidate)) {
+                return candidate;
+            }
+        }
+        return cleanBase + "_" + UUID.randomUUID().toString().substring(0, 4);
     }
 }

@@ -24,27 +24,79 @@ import ShoppingCartRounded from '@mui/icons-material/ShoppingCartRounded'
 import BoltRounded from '@mui/icons-material/BoltRounded'
 import { useAuth } from './AuthContext'
 
+type QuickFillAccount = {
+  username: string
+  label: string
+  accent?: 'cab' | 'head' | 'default'
+}
+
+const DEFAULT_DEMO_PASSWORD = 'NorthstarLocal2026!'
+
+const QUICK_MANAGER_AND_HEAD_ACCOUNTS: QuickFillAccount[] = [
+  { username: 'yashasvi', label: '👑 yashasvi (Admin + ITIL)', accent: 'head' },
+  { username: 'sarah', label: '👔 sarah (VP / Main Manager)', accent: 'head' },
+  { username: 'sanchit', label: '🛡️ sanchit (CAB Head)', accent: 'cab' },
+  { username: 'sravanthi', label: '🛡️ sravanthi (CAB Head)', accent: 'cab' },
+  { username: 'neha', label: '🗄️ neha (Core Banking DBA Head)', accent: 'head' },
+  { username: 'rohan', label: '🌐 rohan (Network Ops Head)', accent: 'head' },
+  { username: 'daniel', label: '🖥️ daniel (Hardware Support Head)', accent: 'head' },
+  { username: 'aarav', label: '🎧 aarav (Service Desk Head)', accent: 'head' },
+  { username: 'liam', label: '📦 liam (Asset Mgmt Head)', accent: 'head' },
+  { username: 'monica', label: '⚙️ monica (Operations Head)', accent: 'head' },
+  { username: 'rachel', label: '💬 rachel (Support Dept Head)', accent: 'head' },
+  { username: 'michael', label: '📈 michael (Sales Dept Head)', accent: 'head' },
+  { username: 'david2', label: '💰 david2 (Finance · David Kim)', accent: 'head' },
+]
+
+const QUICK_TEAM_AND_EMPLOYEE_ACCOUNTS: QuickFillAccount[] = [
+  { username: 'david', label: '🔍 david (ITSM Analyst)' },
+  { username: 'emily', label: '🔧 emily (Asset Technician)' },
+  { username: 'alex', label: '💻 alex (Employee · Eng)' },
+  { username: 'priya', label: '🏦 priya (Employee · Ops)' },
+]
+
+function deriveFirstNamePreview(fullName: string): string {
+  const firstToken = fullName.trim().split(/[\s._-]+/)[0] || ''
+  return firstToken.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
 /**
  * Livento-Themed Authentication & Registration Screen.
  * Fully conforms to the Livento modern design system:
  * - Brand logo, Manrope typography, and DM Sans body.
  * - Rounded pill navigation for Sign In vs Register toggle.
  * - High-contrast Livento primary buttons and glassmorphism cards.
- * - Quick-fill chips for Admin, Manager, and Employee credentials.
+ * - Quick-fill chips for Admin, Main Managers, Department Heads, and Staff credentials.
  * - Live enterprise feature highlights and ServiceNow status.
  */
 export default function AuthScreen() {
   const { login, register } = useAuth()
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [fullName, setFullName] = useState('')
-  const [username, setUsername] = useState('admin')
+  const [username, setUsername] = useState('yashasvi')
   const [employeeId, setEmployeeId] = useState('')
   const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('NorthstarLocal2026!')
+  const [password, setPassword] = useState(DEFAULT_DEMO_PASSWORD)
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+
+  const switchMode = (nextMode: 'login' | 'register') => {
+    setMode(nextMode)
+    setError('')
+    setNotice('')
+    if (nextMode === 'register') {
+      setFullName('')
+      setEmail('')
+      setUsername('')
+      setEmployeeId('')
+      setPassword('')
+    } else if (!username) {
+      setUsername('yashasvi')
+      setPassword(DEFAULT_DEMO_PASSWORD)
+    }
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
@@ -55,9 +107,11 @@ export default function AuthScreen() {
       if (mode === 'login') {
         await login(username, password)
       } else {
-        await register(fullName, email, password, username, employeeId)
-        setNotice('Account successfully created! You can now sign in with your enterprise credentials.')
+        const reg = await register(fullName, email, password, username, employeeId)
+        const assignedUsername = reg.username || username.trim().toLowerCase() || deriveFirstNamePreview(fullName)
+        setNotice(`Account created! Username set to @${assignedUsername}. You can sign in once activated by Admin.`)
         setMode('login')
+        setUsername(assignedUsername)
         setPassword('')
       }
     } catch (cause) {
@@ -72,6 +126,28 @@ export default function AuthScreen() {
     setPassword(pass)
     setError('')
     setNotice(`Loaded demo credentials for @${user}`)
+  }
+
+  const renderQuickChip = (account: QuickFillAccount) => {
+    const selected = username === account.username
+    const isCab = account.accent === 'cab'
+    return (
+      <Chip
+        key={account.username}
+        label={account.label}
+        onClick={() => fillQuickCredentials(account.username, DEFAULT_DEMO_PASSWORD)}
+        clickable
+        size="small"
+        sx={{
+          fontWeight: 700,
+          fontSize: 11,
+          bgcolor: selected ? (isCab ? '#dcfce7' : '#e0f2fe') : '#ffffff',
+          color: selected ? (isCab ? '#15803d' : '#0284c7') : '#334155',
+          border: '1px solid',
+          borderColor: selected ? (isCab ? '#86efac' : '#7dd3fc') : '#e2e8f0',
+        }}
+      />
+    )
   }
 
   return (
@@ -97,47 +173,18 @@ export default function AuthScreen() {
           <button
             type="button"
             className={`livento-pill-btn ${mode === 'login' ? 'active' : ''}`}
-            onClick={() => { setMode('login'); setError(''); setNotice('') }}
+            onClick={() => switchMode('login')}
           >
             Sign In
           </button>
           <button
             type="button"
             className={`livento-pill-btn ${mode === 'register' ? 'active' : ''}`}
-            onClick={() => { setMode('register'); setError(''); setNotice('') }}
+            onClick={() => switchMode('register')}
           >
             Register Account
           </button>
         </nav>
-
-        {/* Right Status Pill */}
-        <div className="livento-header-tools">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              background: '#ecfdf5',
-              border: '1px solid #a7f3d0',
-              borderRadius: 9999,
-              padding: '6px 14px',
-              fontSize: 12,
-              fontWeight: 700,
-              color: '#047857',
-            }}
-          >
-            <span
-              style={{
-                width: 8,
-                height: 8,
-                borderRadius: '50%',
-                background: '#10b981',
-                boxShadow: '0 0 0 2px rgba(16, 185, 129, 0.25)',
-              }}
-            />
-            ServiceNow Sync Online
-          </div>
-        </div>
       </header>
 
       {/* Main Content: Two-Column Responsive Hero + Form Layout */}
@@ -265,7 +312,7 @@ export default function AuthScreen() {
                 type="button"
                 className={`livento-pill-btn ${mode === 'login' ? 'active' : ''}`}
                 style={{ padding: '5px 12px', fontSize: 12 }}
-                onClick={() => { setMode('login'); setError(''); setNotice('') }}
+                onClick={() => switchMode('login')}
               >
                 Sign In
               </button>
@@ -273,7 +320,7 @@ export default function AuthScreen() {
                 type="button"
                 className={`livento-pill-btn ${mode === 'register' ? 'active' : ''}`}
                 style={{ padding: '5px 12px', fontSize: 12 }}
-                onClick={() => { setMode('register'); setError(''); setNotice('') }}
+                onClick={() => switchMode('register')}
               >
                 Register
               </button>
@@ -325,7 +372,7 @@ export default function AuthScreen() {
                     required
                     fullWidth
                     size="medium"
-                    placeholder="e.g. admin, sarah.jenkins, or EMP-00001"
+                    placeholder="e.g. yashasvi, sarah, or EMP-00001"
                     autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
@@ -354,7 +401,7 @@ export default function AuthScreen() {
                     <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
                       Password
                     </Typography>
-                    <span style={{ fontSize: 11, color: '#0284c7', fontWeight: 600, cursor: 'pointer' }} onClick={() => fillQuickCredentials('admin', 'NorthstarLocal2026!')}>
+                    <span style={{ fontSize: 11, color: '#0284c7', fontWeight: 600, cursor: 'pointer' }} onClick={() => fillQuickCredentials('yashasvi', DEFAULT_DEMO_PASSWORD)}>
                       Reset to Default
                     </span>
                   </div>
@@ -448,11 +495,16 @@ export default function AuthScreen() {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                   <div>
                     <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#334155', mb: 0.75 }}>
-                      Username (Optional)
+                      Username (Auto: First Name)
                     </Typography>
                     <TextField
                       fullWidth
-                      placeholder="rachel.green"
+                      placeholder={deriveFirstNamePreview(fullName) || 'e.g. rachel (auto first name)'}
+                      helperText={
+                        !username && deriveFirstNamePreview(fullName)
+                          ? `Will register as @${deriveFirstNamePreview(fullName)}`
+                          : 'Defaults to first name if left blank'
+                      }
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
                       slotProps={{
@@ -584,105 +636,18 @@ export default function AuthScreen() {
                 <span style={{ fontSize: 10, color: '#94a3b8' }}>Click to auto-populate</span>
               </div>
 
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                <Chip
-                  label="👑 admin (Admin + ITIL)"
-                  onClick={() => fillQuickCredentials('admin', 'NorthstarLocal2026!')}
-                  clickable
-                  size="small"
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: 11,
-                    bgcolor: username === 'admin' ? '#e0f2fe' : '#ffffff',
-                    color: username === 'admin' ? '#0284c7' : '#334155',
-                    border: '1px solid',
-                    borderColor: username === 'admin' ? '#7dd3fc' : '#e2e8f0',
-                  }}
-                />
-                <Chip
-                  label="👔 sarah.jenkins (Manager)"
-                  onClick={() => fillQuickCredentials('sarah.jenkins', 'NorthstarLocal2026!')}
-                  clickable
-                  size="small"
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: 11,
-                    bgcolor: username === 'sarah.jenkins' ? '#e0f2fe' : '#ffffff',
-                    color: username === 'sarah.jenkins' ? '#0284c7' : '#334155',
-                    border: '1px solid',
-                    borderColor: username === 'sarah.jenkins' ? '#7dd3fc' : '#e2e8f0',
-                  }}
-                />
-                <Chip
-                  label="💻 alex.rivera (Employee)"
-                  onClick={() => fillQuickCredentials('alex.rivera', 'NorthstarLocal2026!')}
-                  clickable
-                  size="small"
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: 11,
-                    bgcolor: username === 'alex.rivera' ? '#e0f2fe' : '#ffffff',
-                    color: username === 'alex.rivera' ? '#0284c7' : '#334155',
-                    border: '1px solid',
-                    borderColor: username === 'alex.rivera' ? '#7dd3fc' : '#e2e8f0',
-                  }}
-                />
-                <Chip
-                  label="🔍 david.miller (ITSM Analyst)"
-                  onClick={() => fillQuickCredentials('david.miller', 'NorthstarLocal2026!')}
-                  clickable
-                  size="small"
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: 11,
-                    bgcolor: username === 'david.miller' ? '#e0f2fe' : '#ffffff',
-                    color: username === 'david.miller' ? '#0284c7' : '#334155',
-                    border: '1px solid',
-                    borderColor: username === 'david.miller' ? '#7dd3fc' : '#e2e8f0',
-                  }}
-                />
-                <Chip
-                  label="🔧 emily.watson (Asset Technician)"
-                  onClick={() => fillQuickCredentials('emily.watson', 'NorthstarLocal2026!')}
-                  clickable
-                  size="small"
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: 11,
-                    bgcolor: username === 'emily.watson' ? '#e0f2fe' : '#ffffff',
-                    color: username === 'emily.watson' ? '#0284c7' : '#334155',
-                    border: '1px solid',
-                    borderColor: username === 'emily.watson' ? '#7dd3fc' : '#e2e8f0',
-                  }}
-                />
-                <Chip
-                  label="🛡️ sanchit (Sanchit CAB)"
-                  onClick={() => fillQuickCredentials('sanchit', 'NorthstarLocal2026!')}
-                  clickable
-                  size="small"
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: 11,
-                    bgcolor: username === 'sanchit' ? '#dcfce7' : '#ffffff',
-                    color: username === 'sanchit' ? '#15803d' : '#334155',
-                    border: '1px solid',
-                    borderColor: username === 'sanchit' ? '#86efac' : '#e2e8f0',
-                  }}
-                />
-                <Chip
-                  label="🛡️ sravanthi (Sravanthi CAB)"
-                  onClick={() => fillQuickCredentials('sravanthi', 'NorthstarLocal2026!')}
-                  clickable
-                  size="small"
-                  sx={{
-                    fontWeight: 700,
-                    fontSize: 11,
-                    bgcolor: username === 'sravanthi' ? '#dcfce7' : '#ffffff',
-                    color: username === 'sravanthi' ? '#15803d' : '#334155',
-                    border: '1px solid',
-                    borderColor: username === 'sravanthi' ? '#86efac' : '#e2e8f0',
-                  }}
-                />
+              <div style={{ fontSize: 10, fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: 6 }}>
+                Main Managers &amp; Department Heads
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginBottom: 12 }}>
+                {QUICK_MANAGER_AND_HEAD_ACCOUNTS.map(renderQuickChip)}
+              </div>
+
+              <div style={{ fontSize: 10, fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: 6 }}>
+                ITSM Specialists &amp; Employees
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
+                {QUICK_TEAM_AND_EMPLOYEE_ACCOUNTS.map(renderQuickChip)}
               </div>
             </div>
           )}

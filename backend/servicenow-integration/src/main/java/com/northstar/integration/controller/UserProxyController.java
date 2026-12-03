@@ -52,12 +52,21 @@ public class UserProxyController {
 
         Map<String, Object> result = new HashMap<>();
 
-        // 1. Check or create in sys_user
+        // 1. Check or create in sys_user (check user_name first, then fallback to email to avoid duplicates after username renames)
         String userSysId = null;
         try {
             Map<String, Object> existing = client.getUserByUsername(username);
             if (existing != null && existing.get("sys_id") != null) {
                 userSysId = String.valueOf(existing.get("sys_id"));
+            } else if (!email.isBlank()) {
+                List<Map<String, Object>> byEmail = client.queryRecords("sys_user", "email=" + email, 1);
+                if (!byEmail.isEmpty() && byEmail.get(0).get("sys_id") != null) {
+                    userSysId = String.valueOf(byEmail.get(0).get("sys_id"));
+                    String existingUserName = String.valueOf(byEmail.get(0).getOrDefault("user_name", "")).trim();
+                    if (!username.equalsIgnoreCase(existingUserName)) {
+                        client.updateRecord("sys_user", userSysId, Map.of("user_name", username));
+                    }
+                }
             }
         } catch (Exception ignored) {}
 

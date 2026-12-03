@@ -465,7 +465,7 @@ export default function UserAccessPage() {
           <TextField
             fullWidth
             label="Corporate Username"
-            placeholder="e.g. alex.rivera (optional, defaults to email prefix)"
+            placeholder="e.g. alex (optional, defaults to first name)"
             value={newUser.username}
             onChange={(event) => setNewUser((current) => ({ ...current, username: event.target.value }))}
             sx={{ mb: 2 }}
