@@ -164,7 +164,12 @@ export const ChangeLifecycleDialog: React.FC<ChangeLifecycleDialogProps> = ({
   const flowStatus = primaryFlow ? snDisp(primaryFlow.state) : ''
   const requestedApprovals = approvers.filter((a) => snVal(a.state).toLowerCase() === 'requested')
   const currentUsername = (user?.username || '').trim().toLowerCase()
-  const isAdminUser = currentUsername === 'admin'
+  const userRolesUpper = new Set<string>([
+    ...(user?.roles || []).map((r) => String(r).toUpperCase()),
+    ...(user?.role ? [String(user.role).toUpperCase()] : []),
+  ])
+  const isAdminUser =
+    currentUsername === 'admin' || userRolesUpper.has('ADMIN') || userRolesUpper.has('MANAGER_ADMIN')
   const isDesignatedCabApprover = currentUsername === 'sanchit' || currentUsername === 'sravanthi'
   const requesterSnId = snVal(change?.requested_by)
   const requesterDisp = snDisp(change?.requested_by).toLowerCase()
@@ -542,8 +547,13 @@ export const ChangeLifecycleDialog: React.FC<ChangeLifecycleDialogProps> = ({
             {/* CAB Approvers & Decision Section */}
             <div style={{ border: '1px solid #e2e8f0', borderRadius: '16px', padding: '1rem', background: '#fff' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-                <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#0f172a' }}>
-                  CAB Approvers ({approvers.length})
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#0f172a' }}>
+                    CAB Approvers ({approvers.length})
+                  </div>
+                  <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#1d4ed8', background: '#eff6ff', border: '1px solid #bfdbfe', padding: '0.18rem 0.6rem', borderRadius: 9999 }}>
+                    Any 1 of 2 required (Sanchit CAB or Sravanthi CAB)
+                  </span>
                 </div>
                 {requestedApprovals.length > 0 && (
                   <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#b45309', background: '#fef3c7', padding: '0.2rem 0.65rem', borderRadius: 9999 }}>

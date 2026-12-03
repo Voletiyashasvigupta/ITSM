@@ -6,9 +6,6 @@ import {
   Button,
   Chip,
   Divider,
-  Stepper,
-  Step,
-  StepLabel,
   Alert,
   CircularProgress,
 } from '@mui/material'
@@ -17,7 +14,8 @@ import SyncRounded from '@mui/icons-material/SyncRounded'
 import HourglassEmptyRounded from '@mui/icons-material/HourglassEmptyRounded'
 import OpenInNewRounded from '@mui/icons-material/OpenInNewRounded'
 import HistoryRounded from '@mui/icons-material/HistoryRounded'
-import CancelOutlined from '@mui/icons-material/CancelOutlined'
+import { RequestLifecycleCard } from './RequestLifecycleCard'
+import { resolveRequestWorkflowMeta } from './catalogData'
 
 export interface RequestDetailRecord {
   id: string
@@ -59,37 +57,40 @@ export interface RequestTimelineEvent {
 export interface RequestDetailViewProps {
   request: RequestDetailRecord
   timeline?: RequestTimelineEvent[]
+  canApprove?: boolean
+  canReview?: boolean
+  canFulfill?: boolean
+  canCancel?: boolean
   onBack: () => void
+  onApprove?: () => Promise<void>
+  onReject?: (reason: string) => Promise<void>
+  onCompleteReview?: (notes?: string) => Promise<void>
+  onCompleteFulfillment?: (assetTag?: string, notes?: string) => Promise<void>
   onSyncWithServiceNow?: () => Promise<void>
+  onRetryServiceNow?: () => Promise<void>
   onCancelRequest?: () => Promise<void>
 }
-
-const STAGES = ['Submitted', 'Manager Approval', 'IT Review', 'Fulfillment', 'Closed']
 
 export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
   request,
   timeline = [],
+  canApprove = false,
+  canReview = false,
+  canFulfill = false,
+  canCancel = true,
   onBack,
+  onApprove,
+  onReject,
+  onCompleteReview,
+  onCompleteFulfillment,
   onSyncWithServiceNow,
+  onRetryServiceNow,
   onCancelRequest,
 }) => {
   const [syncing, setSyncing] = useState(false)
-  const [cancelling, setCancelling] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
   const [actionMsg, setActionMsg] = useState('')
-
-  const getActiveStep = (status: string) => {
-    const s = status?.toUpperCase() || ''
-    if (s === 'SUBMITTED') return 0
-    if (s.includes('APPROVAL') || s.includes('PENDING')) return 1
-    if (s === 'APPROVED' || s === 'IN_REVIEW' || s === 'UNDER_REVIEW') return 2
-    if (s === 'FULFILLMENT' || s === 'IN_PROGRESS') return 3
-    if (s === 'COMPLETED' || s === 'FULFILLED' || s === 'RESOLVED' || s === 'CLOSED') return 5
-    if (s === 'REJECTED' || s === 'CANCELLED') return 1
-    return 1
-  }
-
-  const activeStep = getActiveStep(request.status)
-  const isTerminated = ['REJECTED', 'CANCELLED'].includes(request.status?.toUpperCase() || '')
+  const workflowMeta = resolveRequestWorkflowMeta(request.serviceName, request.variables)
 
   // Sync on open and periodically so completed ServiceNow fulfillment tasks
   // automatically move the request to Closed in this UI.
@@ -120,14 +121,26 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
   const handleCancel = async () => {
     if (!onCancelRequest) return
     if (!window.confirm('Are you sure you want to cancel this request?')) return
-    setCancelling(true)
+    setActionBusy(true)
     try {
       await onCancelRequest()
       setActionMsg('Request cancelled.')
-    } catch {
-      setActionMsg('Could not cancel request.')
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Could not cancel request.')
     } finally {
-      setCancelling(false)
+      setActionBusy(false)
+    }
+  }
+
+  const runAction = async (fn: () => Promise<void>, successMessage: string) => {
+    setActionBusy(true)
+    try {
+      await fn()
+      setActionMsg(successMessage)
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Action failed.')
+    } finally {
+      setActionBusy(false)
     }
   }
 
@@ -209,54 +222,43 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
               size="small"
               startIcon={syncing ? <CircularProgress size={14} /> : <SyncRounded />}
               onClick={handleSync}
-              disabled={syncing}
+              disabled={syncing || actionBusy}
               sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
             >
               {syncing ? 'Syncing…' : 'Sync ServiceNow'}
             </Button>
           )}
-          {onCancelRequest && !['COMPLETED', 'FULFILLED', 'REJECTED', 'CANCELLED'].includes(request.status?.toUpperCase()) && (
-            <Button
-              variant="outlined"
-              color="error"
-              size="small"
-              startIcon={cancelling ? <CircularProgress size={14} color="inherit" /> : <CancelOutlined />}
-              onClick={handleCancel}
-              disabled={cancelling}
-              sx={{ textTransform: 'none', fontWeight: 700, borderRadius: 2 }}
-            >
-              Cancel Request
-            </Button>
-          )}
         </Box>
       </Paper>
 
-      {/* Visual Stepper Bar */}
-      <Paper elevation={0} sx={{ p: 3.5, borderRadius: 2.5, bgcolor: '#ffffff', border: '1px solid #e2e8f0' }}>
-        <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#64748b', textTransform: 'uppercase', mb: 2 }}>
-          Request Lifecycle Progress
-        </Typography>
-        {isTerminated ? (
-          <Alert severity="error" sx={{ borderRadius: 2 }}>
-            This request was {request.status.toLowerCase()} and the workflow has concluded.
-          </Alert>
-        ) : (
-          <Stepper activeStep={activeStep} alternativeLabel>
-            {STAGES.map((label, index) => {
-              const completed = activeStep > index
-              return (
-                <Step key={label} completed={completed}>
-                  <StepLabel>
-                    <Typography sx={{ fontWeight: 700, fontSize: 13, color: completed ? '#059669' : '#0f172a' }}>
-                      {label}
-                    </Typography>
-                  </StepLabel>
-                </Step>
-              )
-            })}
-          </Stepper>
-        )}
-      </Paper>
+      {/* End-to-End Request Lifecycle Tracker & Workflow Buttons */}
+      <RequestLifecycleCard
+        request={request}
+        canApprove={canApprove}
+        canReview={canReview}
+        canFulfill={canFulfill}
+        canCancel={canCancel}
+        busy={syncing || actionBusy}
+        onApprove={onApprove ? () => runAction(onApprove, 'Request approved.') : undefined}
+        onReject={onReject ? (reason) => runAction(() => onReject(reason), 'Request rejected.') : undefined}
+        onCompleteReview={
+          onCompleteReview
+            ? (notes) => runAction(() => onCompleteReview(notes), 'Manager/IT Review completed; fulfillment started.')
+            : undefined
+        }
+        onCompleteFulfillment={
+          onCompleteFulfillment
+            ? (tag, notes) => runAction(() => onCompleteFulfillment(tag, notes), 'Fulfillment completed and request closed.')
+            : undefined
+        }
+        onSyncWithServiceNow={onSyncWithServiceNow ? handleSync : undefined}
+        onRetryServiceNow={
+          onRetryServiceNow
+            ? () => runAction(onRetryServiceNow, 'ServiceNow retry executed.')
+            : undefined
+        }
+        onCancelRequest={onCancelRequest ? handleCancel : undefined}
+      />
 
       {/* Two Column Layout: Details & Sidecar */}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 1fr' }, gap: 3 }}>
@@ -428,11 +430,11 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
             </Typography>
             <Typography sx={{ fontSize: 13, color: '#475569', lineHeight: 1.5 }}>
               {request.status === 'PENDING_APPROVAL'
-                ? <>Waiting for <strong>{request.approverName || 'the assigned manager'}</strong> to review this request.</>
+                ? <>Waiting for <strong>{request.approverName || 'the assigned manager'}</strong> + <strong>{workflowMeta.approverGroup}</strong> to review this request.</>
                 : request.status === 'APPROVED'
-                ? <>Manager approval is complete. Automated IT Review is checking the submitted request details before routing it to fulfillment.</>
+                ? <>Approval complete. {workflowMeta.requiresManagerReviewGate ? 'Paused at Manager Review Gate until u_manager_reviewed is confirmed before Asset Support allocation.' : 'Ready for IT Review & fulfillment handoff.'}</>
                 : request.status === 'IN_PROGRESS'
-                ? <>Fulfillment is assigned to <strong>{request.variables?.workflowAssignment || 'the fulfillment team'}</strong>. The request will close automatically after every linked ServiceNow fulfillment task is marked Closed Complete. This page checks for completion while open.</>
+                ? <>Fulfillment is assigned to <strong>{request.variables?.workflowAssignment || workflowMeta.fulfillmentGroup}</strong>. The request closes automatically when ServiceNow fulfillment tasks complete.</>
                 : request.status === 'COMPLETED' || request.status === 'FULFILLED'
                 ? <>All workflow stages are complete. This request is closed.</>
                 : <>Assigned approver: <strong>{request.approverName || 'Manager'}</strong>.</>}

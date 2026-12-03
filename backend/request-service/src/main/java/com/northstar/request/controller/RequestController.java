@@ -123,6 +123,37 @@ public class RequestController {
     }
 
     /**
+     * Completes Manager / IT Review Gate for an approved request, unblocking ServiceNow fulfillment.
+     */
+    @PostMapping("/{id}/review")
+    public RequestDetailsResponse completeReview(
+            @PathVariable("id") UUID id,
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestBody(required = false) java.util.Map<String, String> body) {
+        if (!isManager(jwt)) {
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN, "Manager or administrator role required");
+        }
+        String notes = body == null ? null : body.get("notes");
+        return requests.completeReview(id, jwt.getSubject(), notes);
+    }
+
+    /**
+     * Completes fulfillment for an in-progress request and optionally records the allocated asset tag.
+     */
+    @PostMapping("/{id}/fulfill")
+    public RequestDetailsResponse completeFulfillment(
+            @PathVariable("id") UUID id,
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestBody(required = false) java.util.Map<String, String> body) {
+        if (!isManager(jwt) && !hasFulfillmentRole(jwt)) {
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN, "Fulfillment technician, manager, or administrator role required");
+        }
+        String assetTag = body == null ? null : body.get("assetTag");
+        String notes = body == null ? null : body.get("notes");
+        return requests.completeFulfillment(id, jwt.getSubject(), assetTag, notes);
+    }
+
+    /**
      * Synchronizes the request state, approval, and timeline with live ServiceNow outcomes.
      */
     @PostMapping("/{id}/sync")
@@ -185,6 +216,15 @@ public class RequestController {
     public static boolean isManager(Jwt jwt) {
         Object claim = jwt.getClaims().get("roles");
         return claim instanceof Collection<?> values && values.stream()
-                .anyMatch(r -> "MANAGER_ADMIN".equals(r) || "MANAGER".equals(r));
+                .anyMatch(r -> "MANAGER_ADMIN".equals(r) || "MANAGER".equals(r) || "ADMIN".equals(r));
+    }
+
+    public static boolean hasFulfillmentRole(Jwt jwt) {
+        Object claim = jwt.getClaims().get("roles");
+        return claim instanceof Collection<?> values && values.stream()
+                .anyMatch(r -> "ASSET_MANAGER".equals(r)
+                        || "ASSET_TECHNICIAN".equals(r)
+                        || "ITSM_ANALYST".equals(r)
+                        || "ITSM_MANAGER".equals(r));
     }
 }

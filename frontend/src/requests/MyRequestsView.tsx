@@ -26,6 +26,7 @@ import ReceiptLongRounded from '@mui/icons-material/ReceiptLongRounded'
 import SyncRounded from '@mui/icons-material/SyncRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
 import PersonOutlineRounded from '@mui/icons-material/PersonOutlineRounded'
+import { getRequestLifecycleSummary } from './RequestLifecycleCard'
 
 export interface RequestItem {
   id: string
@@ -40,6 +41,7 @@ export interface RequestItem {
   servicenowReqNumber?: string
   servicenowRitmNumber?: string
   serviceNowSysId?: string
+  fields?: Record<string, any>
 }
 
 export interface MyRequestsViewProps {
@@ -63,29 +65,6 @@ export const MyRequestsView: React.FC<MyRequestsViewProps> = ({
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(10)
-
-  const getStatusColor = (status: string) => {
-    switch (status?.toUpperCase()) {
-      case 'COMPLETED':
-      case 'RESOLVED':
-      case 'CLOSED':
-        return 'success'
-      case 'PENDING_APPROVAL':
-      case 'UNDER_REVIEW':
-      case 'PENDING':
-        return 'warning'
-      case 'APPROVED':
-      case 'IN_REVIEW':
-      case 'FULFILLMENT':
-      case 'IN_PROGRESS':
-        return 'info'
-      case 'REJECTED':
-      case 'CANCELLED':
-        return 'error'
-      default:
-        return 'default'
-    }
-  }
 
   const formatStatus = (status: string) => {
     if (!status) return 'SUBMITTED'
@@ -294,7 +273,7 @@ export const MyRequestsView: React.FC<MyRequestsViewProps> = ({
                       SUBMISSION DATE
                     </TableCell>
                     <TableCell sx={{ fontWeight: 700, fontSize: 12, color: '#475569', py: 1.5 }}>
-                      CURRENT STATUS
+                      LIFECYCLE STAGE
                     </TableCell>
                     <TableCell sx={{ fontWeight: 700, fontSize: 12, color: '#475569', py: 1.5 }}>
                       SERVICENOW SYNC
@@ -341,12 +320,22 @@ export const MyRequestsView: React.FC<MyRequestsViewProps> = ({
                         {req.createdAt || 'Recent'}
                       </TableCell>
                       <TableCell>
-                        <Chip
-                          label={formatStatus(req.status)}
-                          size="small"
-                          color={getStatusColor(req.status)}
-                          sx={{ fontWeight: 700, fontSize: 11, height: 24 }}
-                        />
+                        {(() => {
+                          const lc = getRequestLifecycleSummary(req.status, req.serviceName, req.fields)
+                          return (
+                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.4, alignItems: 'flex-start' }}>
+                              <Chip
+                                label={lc.label}
+                                size="small"
+                                color={lc.color}
+                                sx={{ fontWeight: 700, fontSize: 11, height: 24 }}
+                              />
+                              <Typography sx={{ fontSize: 10, color: '#64748b', fontWeight: 700 }}>
+                                Stage {lc.stepIndex}/{lc.totalSteps} · {formatStatus(req.status)}
+                              </Typography>
+                            </Box>
+                          )
+                        })()}
                       </TableCell>
                       <TableCell>
                         {req.servicenowReqNumber || req.servicenowRitmNumber ? (

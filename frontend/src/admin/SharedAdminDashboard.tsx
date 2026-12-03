@@ -16,18 +16,16 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material'
-import {
-  SettingsOutlined,
-  InfoOutlined,
-  MoreVertRounded,
-  SensorsRounded,
-  KeyboardArrowDownRounded,
-  CheckRounded,
-  RefreshRounded,
-  DownloadRounded,
-  DeleteOutlineRounded,
-  ArrowForwardRounded,
-} from '@mui/icons-material'
+import SettingsOutlined from '@mui/icons-material/SettingsOutlined'
+import InfoOutlined from '@mui/icons-material/InfoOutlined'
+import MoreVertRounded from '@mui/icons-material/MoreVertRounded'
+import SensorsRounded from '@mui/icons-material/SensorsRounded'
+import KeyboardArrowDownRounded from '@mui/icons-material/KeyboardArrowDownRounded'
+import CheckRounded from '@mui/icons-material/CheckRounded'
+import RefreshRounded from '@mui/icons-material/RefreshRounded'
+import DownloadRounded from '@mui/icons-material/DownloadRounded'
+import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
+import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
 
 export type AdminDashboardProps = {
   requestsCount?: number

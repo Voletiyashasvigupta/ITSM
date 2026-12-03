@@ -142,4 +142,59 @@ class LocalApprovalHierarchyTest {
         );
         assertTrue(ex.getMessage().contains("A comment is required when rejecting"));
     }
+
+    @Test
+    void pendingReconcilesAndExcludesRequestsAlreadySyncedPastApproval() {
+        UUID pendingReqId = UUID.randomUUID();
+        UUID completedReqId = UUID.randomUUID();
+
+        ApprovalEntity stillPending = new ApprovalEntity(pendingReqId, "mgr-1");
+        ApprovalEntity alreadyCompleted = new ApprovalEntity(completedReqId, "mgr-1");
+
+        ServiceRequestEntity pendingReq = mock(ServiceRequestEntity.class);
+        when(pendingReq.getId()).thenReturn(pendingReqId);
+        when(pendingReq.getRequestNumber()).thenReturn("REQ0010201");
+        when(pendingReq.getServiceName()).thenReturn("Standard Laptop");
+        when(pendingReq.getRequesterId()).thenReturn("emp-1");
+        when(pendingReq.getStatus()).thenReturn(RequestStatus.PENDING_APPROVAL);
+
+        ServiceRequestEntity completedReq = mock(ServiceRequestEntity.class);
+        when(completedReq.getId()).thenReturn(completedReqId);
+        when(completedReq.getRequestNumber()).thenReturn("REQ0010181");
+        when(completedReq.getServiceName()).thenReturn("Cloud & Database Access Grant");
+        when(completedReq.getRequesterId()).thenReturn("emp-2");
+        when(completedReq.getStatus()).thenReturn(RequestStatus.COMPLETED);
+
+        when(approvals.findByDecisionOrderByCreatedAtDesc("PENDING"))
+                .thenReturn(java.util.List.of(stillPending, alreadyCompleted));
+        when(requests.findById(pendingReqId)).thenReturn(Optional.of(pendingReq));
+        when(requests.findById(completedReqId)).thenReturn(Optional.of(completedReq));
+
+        java.util.List<ApprovalResponse> queue = approvalService.pending("admin-1", true, true);
+        assertEquals(1, queue.size());
+        assertEquals("REQ0010201", queue.get(0).requestNumber());
+        assertEquals("APPROVED", alreadyCompleted.getDecision());
+        verify(approvals).save(alreadyCompleted);
+    }
+
+    @Test
+    void decideRejectsStalePendingApprovalWhoseRequestAlreadyCompleted() {
+        UUID approvalId = UUID.randomUUID();
+        UUID requestId = UUID.randomUUID();
+
+        ApprovalEntity staleApproval = new ApprovalEntity(requestId, "mgr-1");
+        ServiceRequestEntity completedReq = mock(ServiceRequestEntity.class);
+        when(completedReq.getId()).thenReturn(requestId);
+        when(completedReq.getRequesterId()).thenReturn("emp-1");
+        when(completedReq.getRequestedForId()).thenReturn("emp-1");
+        when(completedReq.getStatus()).thenReturn(RequestStatus.COMPLETED);
+
+        when(approvals.findById(approvalId)).thenReturn(Optional.of(staleApproval));
+        when(requests.findById(requestId)).thenReturn(Optional.of(completedReq));
+
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class, () ->
+                approvalService.decide(approvalId, "mgr-1", true, true, "Approved"));
+        assertTrue(ex.getMessage().contains("already been decided"));
+        assertEquals("APPROVED", staleApproval.getDecision());
+    }
 }

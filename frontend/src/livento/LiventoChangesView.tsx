@@ -9,6 +9,7 @@ import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
+import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { Dialog, DialogContent, DialogTitle, CircularProgress } from '@mui/material'
 
 export interface ChangeItem {
@@ -52,7 +53,41 @@ const DEFAULT_GROUPS = [
   { sys_id: '653a23ce2fbc17107528118a6fa4e3b0', name: 'Network Operations Lead' },
   { sys_id: 'a23a63ce2fbc17107528118a6fa4e34a', name: 'Core Banking DBA' },
   { sys_id: '4a3a63ce2fbc17107528118a6fa4e326', name: 'Hardware Support Specialist' },
+  { sys_id: 'c38f00f4530360100999ddeeff7b1298', name: 'ITSM App-Dev' },
+  { sys_id: '803c3c2e2f34d7107528118a6fa4e365', name: 'ITSM Team' },
+  { sys_id: 'd74c3c2e2f34d7107528118a6fa4e310', name: 'Change Management Team' },
 ]
+
+const CHANGE_CATEGORY_ROUTING: {
+  value: string
+  label: string
+  groupName: string
+  groupSysId: string
+}[] = [
+  { value: 'Network', label: 'Network', groupName: 'Network Operations Lead', groupSysId: '653a23ce2fbc17107528118a6fa4e3b0' },
+  { value: 'Hardware', label: 'Hardware', groupName: 'Hardware Support Specialist', groupSysId: '4a3a63ce2fbc17107528118a6fa4e326' },
+  { value: 'System Software', label: 'Database / System Software', groupName: 'Core Banking DBA', groupSysId: 'a23a63ce2fbc17107528118a6fa4e34a' },
+  { value: 'Applications Software', label: 'Applications Software', groupName: 'ITSM App-Dev', groupSysId: 'c38f00f4530360100999ddeeff7b1298' },
+  { value: 'Software', label: 'Software', groupName: 'ITSM App-Dev', groupSysId: 'c38f00f4530360100999ddeeff7b1298' },
+  { value: 'Service', label: 'Service', groupName: 'ITSM Team', groupSysId: '803c3c2e2f34d7107528118a6fa4e365' },
+  { value: 'Telecom', label: 'Telecom', groupName: 'Network Operations Lead', groupSysId: '653a23ce2fbc17107528118a6fa4e3b0' },
+  { value: 'Documentation', label: 'Documentation', groupName: 'Change Management Team', groupSysId: 'd74c3c2e2f34d7107528118a6fa4e310' },
+  { value: 'Other', label: 'Other', groupName: 'Change Management Team', groupSysId: 'd74c3c2e2f34d7107528118a6fa4e310' },
+]
+
+const resolveAssignmentForCategory = (
+  categoryValue: string,
+  availableGroups: { sys_id: string; name: string }[],
+): { sysId: string; name: string } => {
+  const rule =
+    CHANGE_CATEGORY_ROUTING.find((item) => item.value.toLowerCase() === categoryValue.trim().toLowerCase()) ||
+    CHANGE_CATEGORY_ROUTING[0]
+  const liveMatch = availableGroups.find((g) => g.name.trim().toLowerCase() === rule.groupName.toLowerCase())
+  return {
+    sysId: liveMatch?.sys_id || rule.groupSysId,
+    name: liveMatch?.name || rule.groupName,
+  }
+}
 
 export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
   changes,
@@ -82,6 +117,7 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
     short_description: '',
     description: '',
     type: 'Normal',
+    category: 'Network',
     std_change_producer_version: '',
     risk: 'Moderate',
     impact: '2 - Medium',
@@ -94,6 +130,8 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
     end_date: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 16),
     assignment_group: '653a23ce2fbc17107528118a6fa4e3b0',
   })
+
+  const resolvedAssignment = resolveAssignmentForCategory(form.category, groups)
 
   useEffect(() => {
     if (!openModal) return
@@ -169,7 +207,23 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
     },
   ]
 
-  const filteredChanges = changes.filter((chg) => {
+  const sortedChanges = [...changes].sort((a, b) => {
+    const nowCutoff = Date.now() + 86400000
+    const parseTs = (item: ChangeItem) => {
+      const raw = item.sys_created_on || item.createdAt || ''
+      const ts = raw ? Date.parse(String(raw).replace(' ', 'T') + (String(raw).includes('T') ? '' : 'Z')) : NaN
+      return Number.isFinite(ts) ? ts : 0
+    }
+    const tsA = parseTs(a)
+    const tsB = parseTs(b)
+    const futureA = tsA > nowCutoff
+    const futureB = tsB > nowCutoff
+    if (futureA !== futureB) return futureA ? 1 : -1
+    if (tsB !== tsA) return tsB - tsA
+    return String(b.number || '').localeCompare(String(a.number || ''))
+  })
+
+  const filteredChanges = sortedChanges.filter((chg) => {
     const title = chg.short_description || chg.shortDescription || chg.description || ''
     const num = chg.number || chg.id || ''
     const type = chg.type || chg.changeType || ''
@@ -208,10 +262,12 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
       const created = await onNewChange(payload)
       if (created) {
         setOpenModal(false)
+        const defaultAssignment = resolveAssignmentForCategory('Network', groups)
         setForm({
           short_description: '',
           description: '',
           type: 'Normal',
+          category: 'Network',
           std_change_producer_version: '',
           risk: 'Moderate',
           impact: '2 - Medium',
@@ -222,7 +278,7 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
           test_plan: '',
           start_date: new Date().toISOString().slice(0, 16),
           end_date: new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 16),
-          assignment_group: groups[0]?.sys_id || '653a23ce2fbc17107528118a6fa4e3b0',
+          assignment_group: defaultAssignment.sysId,
         })
         const createdSysId = typeof created === 'object' ? created.sys_id || created.id : null
         if (createdSysId) {
@@ -289,6 +345,16 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
                 }}
               />
             </div>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="livento-pill-btn"
+              style={{ padding: '0.45rem 0.85rem', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}
+            >
+              <RefreshRounded sx={{ fontSize: 16 }} />
+              Refresh
+            </button>
 
             {canCreateChange && (
               <button
@@ -455,19 +521,50 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.75rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
                   Change Type *
                 </label>
                 <select
                   value={form.type}
-                  onChange={(e) => setForm({ ...form, type: e.target.value })}
+                  onChange={(e) => {
+                    const nextType = e.target.value
+                    setForm({
+                      ...form,
+                      type: nextType,
+                      std_change_producer_version:
+                        nextType === 'Standard' && !form.std_change_producer_version && templates.length > 0
+                          ? templates[0].versionId
+                          : form.std_change_producer_version,
+                    })
+                  }}
                   style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
                 >
                   <option value="Normal">Normal (Enforces CAB Review)</option>
                   <option value="Emergency">Emergency (Expedited CAB)</option>
                   <option value="Standard">Standard (Pre-Approved)</option>
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
+                  Category *
+                </label>
+                <select
+                  value={form.category}
+                  onChange={(e) => {
+                    const nextCat = e.target.value
+                    const nextGroup = resolveAssignmentForCategory(nextCat, groups)
+                    setForm({ ...form, category: nextCat, assignment_group: nextGroup.sysId })
+                  }}
+                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                >
+                  {CHANGE_CATEGORY_ROUTING.map((cat) => (
+                    <option key={cat.value} value={cat.value}>
+                      {cat.label}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -489,19 +586,25 @@ export const LiventoChangesView: React.FC<LiventoChangesViewProps> = ({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
-                  Assignment Group *
+                  Assignment Group * (Auto-Assigned)
                 </label>
-                <select
-                  value={form.assignment_group}
-                  onChange={(e) => setForm({ ...form, assignment_group: e.target.value })}
-                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
-                >
-                  {groups.map((grp) => (
-                    <option key={grp.sys_id} value={grp.sys_id}>
-                      {grp.name}
-                    </option>
-                  ))}
-                </select>
+                <input
+                  type="text"
+                  readOnly
+                  aria-label="Assignment Group"
+                  value={resolvedAssignment.name}
+                  style={{
+                    width: '100%',
+                    padding: '0.55rem 0.85rem',
+                    borderRadius: '12px',
+                    border: '1px solid #cbd5e1',
+                    fontSize: '0.85rem',
+                    background: '#f8fafc',
+                    color: '#0f172a',
+                    fontWeight: 600,
+                    cursor: 'default',
+                  }}
+                />
               </div>
             </div>
 

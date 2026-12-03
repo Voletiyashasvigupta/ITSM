@@ -32,6 +32,8 @@ eureka:
 request:
   outbox:
     poll-ms: ${OUTBOX_POLL_MS:1000}
+servicenow:
+  review-flag-field: ${SERVICENOW_REVIEW_FLAG_FIELD:u_manager_reviewed}
 management:
   endpoints:
     web:

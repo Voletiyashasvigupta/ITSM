@@ -129,7 +129,7 @@ export const EmployeeDashboard: React.FC<EmployeeDashboardProps> = ({
                 py: 1,
               }}
             >
-              Browse 17 Services
+              Browse {ALL_17_SERVICES.length} Services
             </Button>
             <Button
               variant="outlined"

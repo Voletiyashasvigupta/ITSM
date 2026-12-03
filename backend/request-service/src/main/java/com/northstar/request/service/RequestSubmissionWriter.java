@@ -42,22 +42,23 @@ public class RequestSubmissionWriter {
     private final ApprovalRepository approvals;
     private final RequestHistoryRepository history;
     private final ServiceNowRequestClient serviceNowClient;
+    private final String reviewFlagField;
 
-    /**
-     * Constructs RequestSubmissionWriter.
-     *
-     * @param requests Service request repository.
-     * @param outbox Outbox message repository.
-     * @param mapper Jackson ObjectMapper.
-     * @param approvals Approval repository.
-     * @param history Audit history repository.
-     * @param serviceNowClient ServiceNow request client.
-     */
     public RequestSubmissionWriter(ServiceRequestRepository requests, OutboxMessageRepository outbox, ObjectMapper mapper,
                                    ApprovalRepository approvals, RequestHistoryRepository history,
                                    ServiceNowRequestClient serviceNowClient) {
+        this(requests, outbox, mapper, approvals, history, serviceNowClient, CatalogWorkflowPolicy.DEFAULT_REVIEW_FLAG_FIELD);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RequestSubmissionWriter(ServiceRequestRepository requests, OutboxMessageRepository outbox, ObjectMapper mapper,
+                                   ApprovalRepository approvals, RequestHistoryRepository history,
+                                   ServiceNowRequestClient serviceNowClient,
+                                   @org.springframework.beans.factory.annotation.Value("${servicenow.review-flag-field:" + CatalogWorkflowPolicy.DEFAULT_REVIEW_FLAG_FIELD + "}") String reviewFlagField) {
         this.requests = requests; this.outbox = outbox; this.mapper = mapper; this.approvals = approvals; this.history = history;
         this.serviceNowClient = serviceNowClient;
+        this.reviewFlagField = (reviewFlagField == null || reviewFlagField.isBlank())
+                ? CatalogWorkflowPolicy.DEFAULT_REVIEW_FLAG_FIELD : reviewFlagField.trim();
     }
 
     /**
@@ -73,7 +74,8 @@ public class RequestSubmissionWriter {
         String fieldsJson;
         try { fieldsJson = mapper.writeValueAsString(input.fields() == null ? java.util.Map.of() : input.fields()); }
         catch (JsonProcessingException exception) { throw new IllegalArgumentException("Request fields are invalid", exception); }
-        boolean autoApproved = isAutoApprovedAssetPurchase(input);
+        boolean autoApproved = CatalogWorkflowPolicy.isAutoApproved(input.serviceName(), input.fields());
+        String fulfillmentGroup = CatalogWorkflowPolicy.resolveFulfillmentGroup(input.serviceName());
         ServiceRequestEntity entity = new ServiceRequestEntity(
                 idempotencyKey, input.serviceName().trim(), input.description().trim(), requesterId, input.requestedForId().trim(), input.approverId().trim(), fieldsJson);
         if (autoApproved) entity.setStatus(com.northstar.request.entity.RequestStatus.IN_PROGRESS);
@@ -81,6 +83,12 @@ public class RequestSubmissionWriter {
         if (storedFields.get("orgGroup") != null) {
             entity.setOrgGroup(storedFields.get("orgGroup"));
         }
+        CatalogWorkflowPolicy.populateWorkflowMetadata(
+                storedFields,
+                input.serviceName(),
+                autoApproved ? "FULFILLMENT" : "MANAGER_APPROVAL",
+                autoApproved ? fulfillmentGroup : input.approverId().trim(),
+                autoApproved);
 
         // Attempt live synchronization with external ServiceNow Cloud instance
         // Submits full catalog request workflow: parent sc_request (REQ) and sc_req_item (RITM)
@@ -90,7 +98,10 @@ public class RequestSubmissionWriter {
             Map<String, Object> snPayload = new HashMap<>();
             snPayload.put("short_description", input.serviceName().trim());
             snPayload.put("correlation_id", idempotencyKey);
-            snPayload.put("variables", new HashMap<>(storedFields));
+            Map<String, Object> snVars = new HashMap<>(storedFields);
+            CatalogWorkflowPolicy.enrichServiceNowVariables(input.serviceName(), storedFields, snVars);
+            snPayload.put("variables", snVars);
+            CatalogWorkflowPolicy.applyInitialReviewFlag(input.serviceName(), storedFields, snPayload, reviewFlagField);
 
             StringBuilder descBuilder = new StringBuilder();
             descBuilder.append("Catalog Item: ").append(input.serviceName().trim()).append("\n");
@@ -193,8 +204,12 @@ public class RequestSubmissionWriter {
             } catch (Exception ignored) {}
         }
 
-        storedFields.put("workflowStage", autoApproved ? "FULFILLMENT" : "MANAGER_APPROVAL");
-        storedFields.put("workflowAssignment", autoApproved ? "Asset Support Team" : input.approverId().trim());
+        CatalogWorkflowPolicy.populateWorkflowMetadata(
+                storedFields,
+                input.serviceName(),
+                autoApproved ? "FULFILLMENT" : "MANAGER_APPROVAL",
+                autoApproved ? fulfillmentGroup : input.approverId().trim(),
+                autoApproved);
         try {
             entity.setFieldsJson(mapper.writeValueAsString(storedFields));
         } catch (JsonProcessingException ignored) {}
@@ -204,22 +219,25 @@ public class RequestSubmissionWriter {
             Map<String, Object> workflowUpdate = new HashMap<>();
             workflowUpdate.put("approval", "approved");
             workflowUpdate.put("state", "2");
-            workflowUpdate.put("work_notes", "Auto-approved under the $1,000 policy; required-data IT Review passed automatically and fulfillment started with Asset Support Team.");
+            workflowUpdate.put("work_notes", "Auto-approved under Northstar catalog policy; routed automatically to " + fulfillmentGroup + ".");
             serviceNowClient.updateRequest(entity.getExternalId(), workflowUpdate);
         }
         if (entity.getApproverId() != null && !entity.getApproverId().isBlank()) {
+            String autoApproveComment = CatalogWorkflowPolicy.isAssetPurchaseOnly(input.serviceName())
+                    ? "Auto-approved: estimated budget is under $1,000 USD."
+                    : "Auto-approved by System/Automation under Northstar catalog policy.";
             approvals.save(autoApproved
-                    ? new ApprovalEntity(entity.getId(), "SYSTEM_AUTO_APPROVAL", "APPROVED", "Auto-approved: estimated budget is under $1,000 USD.")
+                    ? new ApprovalEntity(entity.getId(), "SYSTEM_AUTO_APPROVAL", "APPROVED", autoApproveComment)
                     : new ApprovalEntity(entity.getId(), entity.getApproverId()));
         }
         history.save(new RequestHistoryEntity(entity.getId(), autoApproved ? "system" : requesterId,
                 autoApproved ? "AUTO_APPROVED" : "SUBMITTED", null,
                 autoApproved ? com.northstar.request.entity.RequestStatus.APPROVED.name() : entity.getStatus().name(),
-                autoApproved ? "Estimated budget is under $1,000 USD; approved automatically." : null));
+                autoApproved ? "Auto-approved under Northstar catalog policy." : null));
         if (autoApproved) {
             history.save(new RequestHistoryEntity(entity.getId(), "system", "IT_REVIEW_AUTO_COMPLETED",
                     com.northstar.request.entity.RequestStatus.APPROVED.name(), entity.getStatus().name(),
-                    "Required request details are present; automatically routed to Asset Support Team for fulfillment."));
+                    "Required request details are present; automatically routed to " + fulfillmentGroup + " for fulfillment."));
         }
         if (outage) {
             history.save(new RequestHistoryEntity(entity.getId(), "system", "SERVICENOW_OUTAGE", null, entity.getStatus().name(),
@@ -234,13 +252,6 @@ public class RequestSubmissionWriter {
             throw new IllegalStateException("Could not create request outbox payload", exception);
         }
         return response(entity);
-    }
-
-    private static boolean isAutoApprovedAssetPurchase(RequestSubmission input) {
-        String service = input.serviceName() == null ? "" : input.serviceName().trim();
-        if (!(service.toLowerCase(java.util.Locale.ROOT).startsWith("asset purchase") || "Purchase an asset".equalsIgnoreCase(service))) return false;
-        String budget = input.fields() == null ? null : input.fields().get("estimatedBudget");
-        return budget != null && new BigDecimal(budget.trim()).compareTo(new BigDecimal("1000")) < 0;
     }
 
     private RequestSubmissionResponse response(ServiceRequestEntity entity) {

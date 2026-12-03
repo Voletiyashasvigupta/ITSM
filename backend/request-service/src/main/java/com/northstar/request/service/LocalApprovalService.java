@@ -50,6 +50,45 @@ public interface LocalApprovalService {
      * Records an approval or rejection decision, strictly enforcing manager hierarchy permissions.
      */
     ApprovalResponse decide(UUID id, String actor, boolean isAdmin, boolean approve, String comment);
+
+    /**
+     * Reconciles a still-PENDING approval record when its parent request has already progressed
+     * past approval (via ServiceNow auto-approval/sync, rejection, or cancellation).
+     */
+    static boolean reconcilePending(ApprovalRepository approvals, ApprovalEntity approval, RequestStatus requestStatus) {
+        if (approvals == null || approval == null || !"PENDING".equals(approval.getDecision()) || requestStatus == null) {
+            return false;
+        }
+        String decidedState = switch (requestStatus) {
+            case APPROVED, IN_PROGRESS, COMPLETED, FULFILLED -> "APPROVED";
+            case REJECTED -> "REJECTED";
+            case CANCELLED -> "CANCELLED";
+            default -> null;
+        };
+        if (decidedState == null) {
+            return false;
+        }
+        String note = switch (decidedState) {
+            case "APPROVED" -> "Synchronized with ServiceNow workflow approval outcome.";
+            case "REJECTED" -> "Synchronized with ServiceNow workflow rejection.";
+            default -> "Request was canceled before approval decision.";
+        };
+        approval.decide(decidedState, note);
+        approvals.save(approval);
+        return true;
+    }
+
+    /**
+     * Looks up and reconciles any still-PENDING approval linked to {@code requestId}.
+     */
+    static boolean reconcilePendingForRequest(ApprovalRepository approvals, UUID requestId, RequestStatus requestStatus) {
+        if (approvals == null || requestId == null || requestStatus == null) {
+            return false;
+        }
+        return approvals.findByRequestId(requestId)
+                .map(app -> reconcilePending(approvals, app, requestStatus))
+                .orElse(false);
+    }
 }
 
 /**
@@ -85,10 +124,10 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
     }
 
     @Override
+    @Transactional
     public List<ApprovalResponse> pending(String actor, boolean isAdmin, boolean isManager) {
         if (isAdmin) {
-            return approvals.findByDecisionOrderByCreatedAtDesc("PENDING").stream()
-                    .map(this::view).toList();
+            return collectActivePending(approvals.findByDecisionOrderByCreatedAtDesc("PENDING"));
         }
         if (isManager) {
             List<ApprovalEntity> directlyAssigned = approvals.findByApproverIdAndDecisionOrderByCreatedAtDesc(actor, "PENDING");
@@ -109,10 +148,27 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
                     }
                 }
             }
-            return allScoped.stream().map(this::view).toList();
+            return collectActivePending(allScoped);
         }
-        return approvals.findByApproverIdAndDecisionOrderByCreatedAtDesc(actor, "PENDING").stream()
-                .map(this::view).toList();
+        return collectActivePending(approvals.findByApproverIdAndDecisionOrderByCreatedAtDesc(actor, "PENDING"));
+    }
+
+    private List<ApprovalResponse> collectActivePending(List<ApprovalEntity> candidates) {
+        List<ApprovalResponse> active = new ArrayList<>();
+        for (ApprovalEntity candidate : candidates) {
+            ServiceRequestEntity req = requests.findById(candidate.getRequestId()).orElse(null);
+            if (reconcileIfStale(candidate, req)) {
+                continue;
+            }
+            if (req != null) {
+                active.add(view(candidate, req));
+            }
+        }
+        return active;
+    }
+
+    private boolean reconcileIfStale(ApprovalEntity approval, ServiceRequestEntity request) {
+        return request != null && LocalApprovalService.reconcilePending(approvals, approval, request.getStatus());
     }
 
     @Override
@@ -156,6 +212,9 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Manager can only approve requests for employees within their assigned reporting hierarchy");
         }
 
+        if (reconcileIfStale(a, r)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Approval has already been decided via workflow synchronization");
+        }
         if (!"PENDING".equals(a.getDecision())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Approval has already been decided");
         }
@@ -168,20 +227,21 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
         stateMachine.require(from, target);
         a.decide(approve ? "APPROVED" : "REJECTED", comment == null ? null : comment.trim());
         r.setStatus(target);
-        boolean itReviewCompleted = approve && hasRequiredReviewData(r);
-        String fulfillmentGroup = isAssetPurchase(r.getServiceName()) ? "Asset Support Team" : "Service Fulfillment";
+        boolean itReviewCompleted = approve && hasRequiredReviewData(r) && !CatalogWorkflowPolicy.isAssetRequest(r.getServiceName());
+        String fulfillmentGroup = CatalogWorkflowPolicy.resolveFulfillmentGroup(r.getServiceName());
         if (itReviewCompleted) {
             stateMachine.require(RequestStatus.APPROVED, RequestStatus.IN_PROGRESS);
             r.setStatus(RequestStatus.IN_PROGRESS);
             updateWorkflowFields(r, "FULFILLMENT", fulfillmentGroup);
         } else {
-            updateWorkflowFields(r, approve ? "IT_REVIEW" : "REJECTED", approve ? "Asset Management Team" : null);
+            updateWorkflowFields(r, approve ? (CatalogWorkflowPolicy.isAssetRequest(r.getServiceName()) ? "MANAGER_REVIEW_GATE" : "IT_REVIEW") : "REJECTED",
+                    approve ? fulfillmentGroup : null);
         }
         String action = approve ? "MANAGER_APPROVED" : "MANAGER_REJECTED";
         String auditComment = approve
                 ? (itReviewCompleted
                     ? "Manager approval passed and required request data is present; IT Review completed automatically and fulfillment routed to " + fulfillmentGroup + "."
-                    : "Manager approved request; automated IT Review is waiting for required request data.")
+                    : "Manager approved request; waiting at Review Gate before routing to " + fulfillmentGroup + ".")
                 : (comment == null ? null : comment.trim());
         history.save(new RequestHistoryEntity(r.getId(), actor, action, from.name(), target.name(), auditComment));
         if (itReviewCompleted) {
@@ -212,9 +272,8 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
                 fields.putAll(mapper.readValue(request.getFieldsJson(), new TypeReference<Map<String, String>>() {}));
             }
         } catch (Exception ignored) {}
-        fields.put("workflowStage", stage);
-        if (assignment == null || assignment.isBlank()) fields.remove("workflowAssignment");
-        else fields.put("workflowAssignment", assignment);
+        CatalogWorkflowPolicy.populateWorkflowMetadata(fields, request.getServiceName(), stage, assignment,
+                "true".equalsIgnoreCase(fields.get("workflowAutoApproved")));
         try {
             request.setFieldsJson(mapper.writeValueAsString(fields));
         } catch (Exception ignored) {}
@@ -227,13 +286,12 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
                 && request.getRequestedForId() != null && !request.getRequestedForId().isBlank();
     }
 
-    private static boolean isAssetPurchase(String serviceName) {
-        return serviceName != null && (serviceName.toLowerCase(java.util.Locale.ROOT).startsWith("asset purchase")
-                || "Purchase an asset".equalsIgnoreCase(serviceName));
-    }
-
     private ApprovalResponse view(ApprovalEntity a) {
         ServiceRequestEntity r = requests.findById(a.getRequestId()).orElseThrow();
+        return view(a, r);
+    }
+
+    private ApprovalResponse view(ApprovalEntity a, ServiceRequestEntity r) {
         return new ApprovalResponse(a.getId(), r.getId(), r.getRequestNumber(), r.getServiceName(), r.getRequesterId(),
                 a.getApproverId(), a.getDecision(), a.getComment(), a.getCreatedAt(), a.getDecidedAt());
     }

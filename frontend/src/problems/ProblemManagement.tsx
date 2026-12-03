@@ -18,21 +18,19 @@ import {
   Tabs,
   Alert,
 } from '@mui/material'
-import {
-  ReportProblemRounded,
-  AddRounded,
-  SearchRounded,
-  CloseRounded,
-  ArrowBackRounded,
-  ContentCopyRounded,
-  CheckRounded,
-  AssignmentIndRounded,
-  PsychologyRounded,
-  EngineeringRounded,
-  DeleteOutlineRounded,
-  RefreshRounded,
-  ArrowForwardRounded,
-} from '@mui/icons-material'
+import ReportProblemRounded from '@mui/icons-material/ReportProblemRounded'
+import AddRounded from '@mui/icons-material/AddRounded'
+import SearchRounded from '@mui/icons-material/SearchRounded'
+import CloseRounded from '@mui/icons-material/CloseRounded'
+import ArrowBackRounded from '@mui/icons-material/ArrowBackRounded'
+import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
+import CheckRounded from '@mui/icons-material/CheckRounded'
+import AssignmentIndRounded from '@mui/icons-material/AssignmentIndRounded'
+import PsychologyRounded from '@mui/icons-material/PsychologyRounded'
+import EngineeringRounded from '@mui/icons-material/EngineeringRounded'
+import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
+import RefreshRounded from '@mui/icons-material/RefreshRounded'
+import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
 
 export interface ProblemRecord {
   id: number

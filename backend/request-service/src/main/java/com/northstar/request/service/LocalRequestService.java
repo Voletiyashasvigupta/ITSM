@@ -8,6 +8,7 @@ import com.northstar.request.dto.RequestHistoryResponse;
 import com.northstar.request.entity.ServiceRequestEntity;
 import com.northstar.request.entity.RequestStatus;
 import com.northstar.request.entity.RequestHistoryEntity;
+import com.northstar.request.repository.ApprovalRepository;
 import com.northstar.request.repository.RequestHistoryRepository;
 import com.northstar.request.repository.ServiceRequestRepository;
 import com.northstar.request.integration.ServiceNowRequestClient;
@@ -52,6 +53,16 @@ public interface LocalRequestService {
     RequestDetailsResponse transition(UUID id, String actor, RequestStatus target);
 
     /**
+     * Completes Manager / IT Review Gate for an approved request and starts fulfillment.
+     */
+    RequestDetailsResponse completeReview(UUID id, String actor, String notes);
+
+    /**
+     * Marks an in-progress request as fulfilled/completed and optionally records allocated asset tag.
+     */
+    RequestDetailsResponse completeFulfillment(UUID id, String actor, String assetTag, String notes);
+
+    /**
      * Cancels an eligible request.
      */
     RequestDetailsResponse cancel(UUID id, String actor, boolean isAdmin, boolean isManager);
@@ -84,17 +95,25 @@ class LocalRequestServiceImpl implements LocalRequestService {
     private final AuthServiceClient authClient;
     private final ServiceNowRequestClient serviceNowClient;
     private final ServiceNowStatusMapper statusMapper;
+    private final ApprovalRepository approvals;
 
     LocalRequestServiceImpl(ServiceRequestRepository requests, RequestHistoryRepository history, ObjectMapper mapper,
                             RequestStateMachine stateMachine, AuthServiceClient authClient,
                             ServiceNowRequestClient serviceNowClient) {
-        this(requests, history, mapper, stateMachine, authClient, serviceNowClient, new ServiceNowStatusMapper());
+        this(requests, history, mapper, stateMachine, authClient, serviceNowClient, new ServiceNowStatusMapper(), null);
+    }
+
+    LocalRequestServiceImpl(ServiceRequestRepository requests, RequestHistoryRepository history, ObjectMapper mapper,
+                            RequestStateMachine stateMachine, AuthServiceClient authClient,
+                            ServiceNowRequestClient serviceNowClient, ServiceNowStatusMapper statusMapper) {
+        this(requests, history, mapper, stateMachine, authClient, serviceNowClient, statusMapper, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     LocalRequestServiceImpl(ServiceRequestRepository requests, RequestHistoryRepository history, ObjectMapper mapper,
                             RequestStateMachine stateMachine, AuthServiceClient authClient,
-                            ServiceNowRequestClient serviceNowClient, ServiceNowStatusMapper statusMapper) {
+                            ServiceNowRequestClient serviceNowClient, ServiceNowStatusMapper statusMapper,
+                            ApprovalRepository approvals) {
         this.requests = requests;
         this.history = history;
         this.mapper = mapper;
@@ -102,6 +121,7 @@ class LocalRequestServiceImpl implements LocalRequestService {
         this.authClient = authClient;
         this.serviceNowClient = serviceNowClient;
         this.statusMapper = statusMapper != null ? statusMapper : new ServiceNowStatusMapper();
+        this.approvals = approvals;
     }
 
     @Override
@@ -133,7 +153,7 @@ class LocalRequestServiceImpl implements LocalRequestService {
                 r = find(id);
             } catch (Exception ignored) {}
         }
-        if (r.getStatus() == RequestStatus.APPROVED && hasRequiredReviewData(r)) {
+        if (r.getStatus() == RequestStatus.APPROVED && hasRequiredReviewData(r) && !isAwaitingManagerReview(r)) {
             completeITReview(r, "system", true);
         }
         return toResponse(r);
@@ -153,16 +173,28 @@ class LocalRequestServiceImpl implements LocalRequestService {
                 String snState = snData.get("state") != null ? String.valueOf(snData.get("state")).trim() : "";
                 String snStage = snData.get("stage") != null ? String.valueOf(snData.get("stage")).trim() : "";
                 String snApproval = snData.get("approval") != null ? String.valueOf(snData.get("approval")).trim() : "";
+                String snCorrDisplay = ServiceNowStatusMapper.unwrapField(snData.get("correlation_display"));
+                String reviewFlagField = statusMapper.getReviewFlagField();
+                String reviewFlagVal = statusMapper.extractReviewFlagValue(snData);
 
-                Map<String, String> fields = new HashMap<>();
-                if (r.getFieldsJson() != null && !r.getFieldsJson().isBlank()) {
-                    try {
-                        fields = new HashMap<>(mapper.readValue(r.getFieldsJson(), new TypeReference<Map<String, String>>() {}));
-                    } catch (Exception ignored) {}
-                }
+                Map<String, String> fields = readFieldsMap(r);
                 if (!snApproval.isBlank()) fields.put("serviceNowApproval", snApproval);
                 if (!snStage.isBlank()) fields.put("serviceNowStage", snStage);
                 if (!snState.isBlank()) fields.put("serviceNowState", snState);
+                if (!reviewFlagVal.isEmpty()) {
+                    fields.put(reviewFlagField, reviewFlagVal);
+                }
+                if (!snCorrDisplay.isEmpty()) {
+                    fields.put("serviceNowCorrelationDisplay", snCorrDisplay);
+                }
+                boolean awaitingGate = statusMapper.isAwaitingManagerReview(snStage, snData);
+                if ("-5".equals(snState)) {
+                    fields.put("workflowSubStage", "AWAITING_STOCK");
+                } else if (!awaitingGate && (!reviewFlagVal.isEmpty() || "MANAGER_REVIEWED".equalsIgnoreCase(snCorrDisplay))) {
+                    fields.put("workflowSubStage", "MANAGER_REVIEWED");
+                } else if (awaitingGate) {
+                    fields.put("workflowSubStage", "AWAITING_MANAGER_REVIEW");
+                }
 
                 if (snData.get("assignment_group") != null) {
                     Object grp = snData.get("assignment_group");
@@ -174,17 +206,14 @@ class LocalRequestServiceImpl implements LocalRequestService {
                     String usrStr = usr instanceof Map<?, ?> m ? String.valueOf(m.get("display_value") != null ? m.get("display_value") : m.get("value")) : String.valueOf(usr);
                     if (!usrStr.isBlank() && !"null".equalsIgnoreCase(usrStr)) fields.put("serviceNowAssignedTo", usrStr);
                 }
-                try {
-                    r.setFieldsJson(mapper.writeValueAsString(fields));
-                } catch (Exception ignored) {}
 
                 RequestStatus current = r.getStatus();
-                RequestStatus target = statusMapper.mapToLocalStatus(snApproval, snState, snStage, current);
+                RequestStatus target = statusMapper.mapToLocalStatus(snApproval, snState, snStage, snData, current);
 
                 // A manager-approved request with valid submitted details passes the lightweight
-                // IT review automatically. Fulfillment remains open until ServiceNow reports all
-                // catalog tasks complete (or its RITM reaches Closed Complete).
+                // IT review automatically unless it is explicitly paused at Flow 2's Manager Review Gate.
                 if (current == RequestStatus.APPROVED && hasRequiredReviewData(r)
+                        && !awaitingGate && !CatalogWorkflowPolicy.isAssetRequest(r.getServiceName())
                         && target != RequestStatus.REJECTED && target != RequestStatus.CANCELLED) {
                     boolean externalAlreadyCompleted = target == RequestStatus.COMPLETED;
                     completeITReview(r, "system", !externalAlreadyCompleted);
@@ -198,12 +227,33 @@ class LocalRequestServiceImpl implements LocalRequestService {
                     target = current;
                 }
 
+                RequestStatus effectiveStatus = (target != null && target != current) ? target : current;
+                String assignmentGroup = firstNonBlank(fields.get("serviceNowAssignmentGroup"),
+                        CatalogWorkflowPolicy.resolveFulfillmentGroup(r.getServiceName()));
+                String workflowStage = switch (effectiveStatus) {
+                    case PENDING_APPROVAL, SUBMITTED -> "MANAGER_APPROVAL";
+                    case APPROVED -> awaitingGate || CatalogWorkflowPolicy.isAssetRequest(r.getServiceName()) ? "MANAGER_REVIEW_GATE" : "IT_REVIEW";
+                    case IN_PROGRESS -> "-5".equals(snState) ? "AWAITING_STOCK" : "FULFILLMENT";
+                    case COMPLETED, FULFILLED -> "CLOSED";
+                    case REJECTED -> "new_stage_2".equalsIgnoreCase(snStage) ? "VALIDATION_FAILED" : "REJECTED";
+                    case CANCELLED -> "CANCELLED";
+                    default -> fields.getOrDefault("workflowStage", "SUBMITTED");
+                };
+                CatalogWorkflowPolicy.populateWorkflowMetadata(
+                        fields,
+                        r.getServiceName(),
+                        workflowStage,
+                        effectiveStatus == RequestStatus.PENDING_APPROVAL ? r.getApproverId() : assignmentGroup,
+                        "true".equalsIgnoreCase(fields.get("workflowAutoApproved")));
+                writeFieldsMap(r, fields);
+
                 if (target != null && target != current) {
                     r.setStatus(target);
                     history.save(new RequestHistoryEntity(id, "servicenow", "SERVICENOW_SYNC", current.name(), target.name(),
                             "Synced with ServiceNow (state=" + snState + ", stage=" + snStage + ", approval=" + snApproval + ")"));
                 }
                 r = requests.save(r);
+                LocalApprovalService.reconcilePendingForRequest(approvals, id, r.getStatus());
             }
         } catch (Exception ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "ServiceNow request synchronization failed", ex);
@@ -233,14 +283,17 @@ class LocalRequestServiceImpl implements LocalRequestService {
             Map<String, Object> snPayload = new HashMap<>();
             snPayload.put("short_description", r.getServiceName());
             snPayload.put("correlation_id", r.getIdempotencyKey());
-            snPayload.put("variables", new HashMap<>(fields));
+            Map<String, Object> snVars = new HashMap<>(fields);
+            CatalogWorkflowPolicy.enrichServiceNowVariables(r.getServiceName(), fields, snVars);
+            snPayload.put("variables", snVars);
+            CatalogWorkflowPolicy.applyInitialReviewFlag(r.getServiceName(), fields, snPayload, statusMapper.getReviewFlagField());
             snPayload.put("description", r.getDescription());
             snPayload.put("special_instructions", fields.getOrDefault("specialInstructions", ""));
             String requestedFor = firstNonBlank(fields.get("username"), fields.get("userEmail"),
                     fields.get("email"), r.getRequestedForId());
             snPayload.put("requested_for", requestedFor);
             snPayload.put("opened_by", requestedFor);
-            boolean autoApproved = isAutoApprovedAssetPurchase(r, fields);
+            boolean autoApproved = CatalogWorkflowPolicy.isAutoApproved(r.getServiceName(), fields);
             if (autoApproved) {
                 snPayload.put("skip_approval", true);
             } else {
@@ -286,8 +339,12 @@ class LocalRequestServiceImpl implements LocalRequestService {
                 fields.put("syncStatus", "SYNCED");
                 fields.remove("syncError");
                 fields.remove("nextSyncAttemptAt");
+                if (r.getStatus() == RequestStatus.SYNC_FAILED) {
+                    r.setStatus(autoApproved ? RequestStatus.APPROVED : RequestStatus.PENDING_APPROVAL);
+                }
                 r.setFieldsJson(mapper.writeValueAsString(fields));
                 r = requests.save(r);
+                LocalApprovalService.reconcilePendingForRequest(approvals, id, r.getStatus());
 
                 if (autoApproved && r.getExternalId() != null && !r.getExternalId().isBlank()) {
                     Map<String, Object> workflowUpdate = new HashMap<>();
@@ -338,6 +395,30 @@ class LocalRequestServiceImpl implements LocalRequestService {
     @Override
     @Transactional
     public RequestDetailsResponse transition(UUID id, String actor, RequestStatus target) {
+        return performTransition(id, actor, target, null, null);
+    }
+
+    @Override
+    @Transactional
+    public RequestDetailsResponse completeReview(UUID id, String actor, String notes) {
+        ServiceRequestEntity r = find(id);
+        if (r.getStatus() != RequestStatus.APPROVED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Request must be APPROVED before completing Manager/IT Review");
+        }
+        return performTransition(id, actor, RequestStatus.IN_PROGRESS, null, notes);
+    }
+
+    @Override
+    @Transactional
+    public RequestDetailsResponse completeFulfillment(UUID id, String actor, String assetTag, String notes) {
+        ServiceRequestEntity r = find(id);
+        if (r.getStatus() != RequestStatus.IN_PROGRESS) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Request must be IN_PROGRESS before completing fulfillment");
+        }
+        return performTransition(id, actor, RequestStatus.COMPLETED, assetTag, notes);
+    }
+
+    private RequestDetailsResponse performTransition(UUID id, String actor, RequestStatus target, String assetTag, String customNotes) {
         ServiceRequestEntity r = find(id);
         if ("People support".equals(r.getServiceName()) && !r.getRequesterId().equals(actor) && !r.getRequestedForId().equals(actor) && !Objects.equals(r.getApproverId(), actor)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Confidential People support request access is restricted");
@@ -355,18 +436,32 @@ class LocalRequestServiceImpl implements LocalRequestService {
         stateMachine.require(from, target);
         r.setStatus(target);
         String action = "STATUS_CHANGED";
-        String comment = null;
+        String comment = customNotes != null && !customNotes.isBlank() ? customNotes.trim() : null;
         if (target == RequestStatus.IN_PROGRESS) {
-            String group = isAssetPurchase(r.getServiceName()) ? "Asset Support Team" : "Service Fulfillment";
+            String group = CatalogWorkflowPolicy.resolveFulfillmentGroup(r.getServiceName());
+            Map<String, String> fields = readFieldsMap(r);
+            fields.put(statusMapper.getReviewFlagField(), "true");
+            // TODO: Remove correlation_display fallback once ServiceNow Manager Review Gate BR/Flow reads u_manager_reviewed exclusively.
+            fields.put("serviceNowCorrelationDisplay", "MANAGER_REVIEWED");
+            fields.put("workflowSubStage", "MANAGER_REVIEWED");
+            writeFieldsMap(r, fields);
             updateWorkflowFields(r, "FULFILLMENT", group);
-            action = "IT_REVIEW_COMPLETED";
-            comment = "IT review completed; request automatically routed to " + group + ".";
-            syncWorkflowStage(r, "2", "IT review completed; fulfillment has started.");
+            action = CatalogWorkflowPolicy.isAssetRequest(r.getServiceName()) ? "MANAGER_REVIEW_COMPLETED" : "IT_REVIEW_COMPLETED";
+            comment = comment != null ? comment : "Review completed; request routed to " + group + " for fulfillment.";
+            syncWorkflowReviewOrClose(r, "2", true, "MANAGER_REVIEWED", null, comment);
         } else if (target == RequestStatus.COMPLETED || target == RequestStatus.FULFILLED) {
+            Map<String, String> fields = readFieldsMap(r);
+            if (assetTag != null && !assetTag.isBlank()) {
+                fields.put("allocatedAssetTag", assetTag.trim());
+            }
+            fields.put("workflowSubStage", "CLOSED_COMPLETE");
+            writeFieldsMap(r, fields);
             updateWorkflowFields(r, "CLOSED", null);
             action = "FULFILLMENT_COMPLETED";
-            comment = "Fulfillment completed; request closed.";
-            syncWorkflowStage(r, "3", "Fulfillment completed; request closed.");
+            comment = comment != null
+                    ? comment + (assetTag != null && !assetTag.isBlank() ? " (Asset Tag: " + assetTag.trim() + ")" : "")
+                    : "Fulfillment completed; request closed." + (assetTag != null && !assetTag.isBlank() ? " Allocated Asset: " + assetTag.trim() : "");
+            syncWorkflowReviewOrClose(r, "3", null, null, "complete", comment);
         }
         history.save(new RequestHistoryEntity(id, actor, action, from.name(), target.name(), comment));
         return toResponse(r);
@@ -375,7 +470,7 @@ class LocalRequestServiceImpl implements LocalRequestService {
     private void completeITReview(ServiceRequestEntity request, String actor, boolean updateServiceNow) {
         if (request.getStatus() != RequestStatus.APPROVED || !hasRequiredReviewData(request)) return;
         stateMachine.require(RequestStatus.APPROVED, RequestStatus.IN_PROGRESS);
-        String group = isAssetPurchase(request.getServiceName()) ? "Asset Support Team" : "Service Fulfillment";
+        String group = CatalogWorkflowPolicy.resolveFulfillmentGroup(request.getServiceName());
         request.setStatus(RequestStatus.IN_PROGRESS);
         updateWorkflowFields(request, "FULFILLMENT", group);
         requests.save(request);
@@ -412,6 +507,7 @@ class LocalRequestServiceImpl implements LocalRequestService {
         r.setStatus(target);
         updateWorkflowFields(r, "CANCELLED", null);
         history.save(new RequestHistoryEntity(id, actor, "CANCELLED", from.name(), target.name(), "Canceled by user"));
+        LocalApprovalService.reconcilePendingForRequest(approvals, id, target);
         return toResponse(r);
     }
 
@@ -420,46 +516,64 @@ class LocalRequestServiceImpl implements LocalRequestService {
     }
 
     private void updateWorkflowFields(ServiceRequestEntity request, String stage, String assignment) {
+        Map<String, String> fields = readFieldsMap(request);
+        CatalogWorkflowPolicy.populateWorkflowMetadata(fields, request.getServiceName(), stage, assignment,
+                "true".equalsIgnoreCase(fields.get("workflowAutoApproved")));
+        writeFieldsMap(request, fields);
+    }
+
+    private Map<String, String> readFieldsMap(ServiceRequestEntity request) {
         Map<String, String> fields = new HashMap<>();
         try {
             if (request.getFieldsJson() != null && !request.getFieldsJson().isBlank()) {
                 fields.putAll(mapper.readValue(request.getFieldsJson(), new TypeReference<Map<String, String>>() {}));
             }
         } catch (Exception ignored) {}
-        fields.put("workflowStage", stage);
-        if (assignment == null || assignment.isBlank()) fields.remove("workflowAssignment");
-        else fields.put("workflowAssignment", assignment);
+        return fields;
+    }
+
+    private void writeFieldsMap(ServiceRequestEntity request, Map<String, String> fields) {
         try {
             request.setFieldsJson(mapper.writeValueAsString(fields));
         } catch (Exception ignored) {}
     }
 
-    private static boolean isAssetPurchase(String serviceName) {
-        return serviceName != null && (serviceName.toLowerCase(java.util.Locale.ROOT).startsWith("asset purchase")
-                || "Purchase an asset".equalsIgnoreCase(serviceName));
-    }
-
-    private static boolean isAutoApprovedAssetPurchase(ServiceRequestEntity request, Map<String, String> fields) {
-        if (!isAssetPurchase(request.getServiceName())) return false;
-        try {
-            String budget = fields.get("estimatedBudget");
-            return budget != null && new java.math.BigDecimal(budget.trim()).compareTo(new java.math.BigDecimal("1000")) < 0;
-        } catch (NumberFormatException ignored) {
-            return false;
+    private boolean isAwaitingManagerReview(ServiceRequestEntity request) {
+        Map<String, String> fields = readFieldsMap(request);
+        Map<String, Object> snView = new HashMap<>();
+        String flagField = statusMapper.getReviewFlagField();
+        if (fields.containsKey(flagField)) {
+            snView.put(flagField, fields.get(flagField));
         }
+        if (fields.containsKey("serviceNowCorrelationDisplay")) {
+            snView.put("correlation_display", fields.get("serviceNowCorrelationDisplay"));
+        }
+        String snStage = fields.get("serviceNowStage");
+        return statusMapper.isAwaitingManagerReview(snStage, snView)
+                || (CatalogWorkflowPolicy.isAssetRequest(request.getServiceName())
+                        && !"true".equalsIgnoreCase(fields.get(flagField)));
     }
 
     private static String firstNonBlank(String... values) {
-        for (String value : values) {
-            if (value != null && !value.isBlank()) return value.trim();
-        }
-        return null;
+        return CatalogWorkflowPolicy.firstNonBlank(values);
     }
 
-    private void syncWorkflowStage(ServiceRequestEntity request, String serviceNowState, String workNote) {
+    private void syncWorkflowReviewOrClose(ServiceRequestEntity request, String serviceNowState,
+                                           Boolean managerReviewedFlag, String correlationDisplay,
+                                           String serviceNowStage, String workNote) {
         if (request.getExternalId() == null || request.getExternalId().isBlank()) return;
         Map<String, Object> update = new HashMap<>();
         update.put("state", serviceNowState);
+        if (managerReviewedFlag != null) {
+            update.put(statusMapper.getReviewFlagField(), managerReviewedFlag);
+        }
+        if (correlationDisplay != null && !correlationDisplay.isBlank()) {
+            // TODO: Remove correlation_display fallback once ServiceNow Manager Review Gate BR/Flow reads u_manager_reviewed exclusively.
+            update.put("correlation_display", correlationDisplay);
+        }
+        if (serviceNowStage != null && !serviceNowStage.isBlank()) {
+            update.put("stage", serviceNowStage);
+        }
         update.put("work_notes", workNote);
         serviceNowClient.updateRequest(request.getExternalId(), update);
     }

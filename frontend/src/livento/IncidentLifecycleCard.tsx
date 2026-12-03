@@ -1,14 +1,12 @@
 import React from 'react'
 import { Box, Button, Chip, LinearProgress, Typography } from '@mui/material'
-import {
-  AccessTimeRounded,
-  BoltRounded,
-  CancelOutlined,
-  CheckCircleRounded,
-  PauseCircleOutlineRounded,
-  PlayArrowRounded,
-  RadioButtonCheckedRounded,
-} from '@mui/icons-material'
+import AccessTimeRounded from '@mui/icons-material/AccessTimeRounded'
+import BoltRounded from '@mui/icons-material/BoltRounded'
+import CancelOutlined from '@mui/icons-material/CancelOutlined'
+import CheckCircleRounded from '@mui/icons-material/CheckCircleRounded'
+import PauseCircleOutlineRounded from '@mui/icons-material/PauseCircleOutlineRounded'
+import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
+import RadioButtonCheckedRounded from '@mui/icons-material/RadioButtonCheckedRounded'
 
 export interface IncidentLifecycleProps {
   incident: {

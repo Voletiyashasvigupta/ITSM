@@ -96,9 +96,20 @@ public class RequestSubmissionService {
 
         java.util.Map<String, String> resolvedFields = new java.util.HashMap<>(input.fields() == null ? java.util.Map.of() : input.fields());
         if ((resolvedFields.get("reason") == null || resolvedFields.get("reason").isBlank())) {
-            if (resolvedFields.get("justification") != null && !resolvedFields.get("justification").isBlank()) {
-                resolvedFields.put("reason", resolvedFields.get("justification").trim());
+            String fallbackReason = CatalogWorkflowPolicy.firstNonBlank(
+                    resolvedFields.get("businessJustification"),
+                    resolvedFields.get("business_justification"),
+                    resolvedFields.get("justification"));
+            if (fallbackReason != null) {
+                resolvedFields.put("reason", fallbackReason);
             }
+        }
+        String normalizedReqDate = CatalogWorkflowPolicy.firstNonBlank(
+                resolvedFields.get("requiredDate"),
+                resolvedFields.get("required_date"),
+                resolvedFields.get("neededBy"));
+        if (normalizedReqDate != null) {
+            resolvedFields.putIfAbsent("requiredDate", normalizedReqDate);
         }
 
         RequestSubmission authorizedInput = new RequestSubmission(
@@ -118,7 +129,50 @@ public class RequestSubmissionService {
         var fields = input.fields() == null ? java.util.Map.<String, String>of() : input.fields();
         String service = input.serviceName().trim();
 
-        if (service.toLowerCase(Locale.ROOT).startsWith("asset purchase") || "Purchase an asset".equalsIgnoreCase(service)) {
+        if (CatalogWorkflowPolicy.isAssetRequest(service)) {
+            String employeeId = CatalogWorkflowPolicy.firstNonBlank(fields.get("employeeId"), fields.get("employee_id"));
+            if (employeeId == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing required request fields: employeeId");
+            }
+            String assetType = CatalogWorkflowPolicy.firstNonBlank(fields.get("assetType"), fields.get("asset_type"));
+            if (assetType == null || !CatalogWorkflowPolicy.isValidAssetType(assetType)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Field 'assetType' must be one of: Laptop, Desktop, Monitor, Keyboard, Mouse, Headset");
+            }
+            String assetModel = CatalogWorkflowPolicy.firstNonBlank(fields.get("assetModel"), fields.get("asset_model"));
+            if (assetModel == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing required request fields: assetModel");
+            }
+            if (fields.get("reason") == null || fields.get("reason").isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing required request fields: businessJustification");
+            }
+            String requiredDate = CatalogWorkflowPolicy.firstNonBlank(
+                    fields.get("requiredDate"), fields.get("required_date"), fields.get("neededBy"));
+            if (requiredDate == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing required request fields: requiredDate");
+            }
+            try {
+                if (!CatalogWorkflowPolicy.isNotPastDate(requiredDate)) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Field 'requiredDate' cannot be in the past");
+                }
+            } catch (java.time.format.DateTimeParseException invalid) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Field 'requiredDate' must be an ISO calendar date (YYYY-MM-DD)");
+            }
+            if (fields.get("quantity") != null && !fields.get("quantity").isBlank()) {
+                try {
+                    int qty = Integer.parseInt(fields.get("quantity").replace("+", "").trim());
+                    if (qty <= 0) throw new NumberFormatException();
+                } catch (NumberFormatException e) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Field 'quantity' must be a positive integer");
+                }
+            }
+            if ("true".equalsIgnoreCase(fields.get("isExpedited"))) {
+                String expeditedJust = fields.get("expeditedJustification");
+                if (expeditedJust == null || expeditedJust.isBlank()) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expedited shipping justification is required when expedited priority is requested");
+                }
+            }
+        } else if (service.toLowerCase(Locale.ROOT).startsWith("asset purchase") || "Purchase an asset".equalsIgnoreCase(service)) {
             boolean hasCategory = (fields.get("assetCategory") != null && !fields.get("assetCategory").isBlank())
                     || (fields.get("assetType") != null && !fields.get("assetType").isBlank());
             if (!hasCategory) {
@@ -167,7 +221,7 @@ public class RequestSubmissionService {
 
         if (fields.size() > 100 || fields.entrySet().stream().anyMatch(e -> e.getKey().length() > 100 || (e.getValue() != null && e.getValue().length() > 4000)))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request fields exceed the allowed size");
-        for (String key : java.util.List.of("neededBy","accessStart","accessEnd","startDate")) {
+        for (String key : java.util.List.of("neededBy","requiredDate","required_date","accessStart","accessEnd","startDate")) {
             String date=fields.get(key);
             if(date!=null&&!date.isBlank()) try { java.time.LocalDate.parse(date); }
             catch(java.time.format.DateTimeParseException invalid) { throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Field '"+key+"' must be an ISO calendar date"); }

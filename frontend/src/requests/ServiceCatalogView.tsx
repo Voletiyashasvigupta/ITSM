@@ -108,7 +108,7 @@ export const ServiceCatalogView: React.FC<ServiceCatalogViewProps> = ({
 
         <TextField
           size="small"
-          placeholder="Search all 17 services..."
+          placeholder={`Search all ${ALL_17_SERVICES.length} services...`}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           slotProps={{

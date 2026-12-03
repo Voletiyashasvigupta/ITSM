@@ -9,6 +9,7 @@ import SyncRounded from '@mui/icons-material/SyncRounded'
 import TaskAltRounded from '@mui/icons-material/TaskAltRounded'
 import SearchRounded from '@mui/icons-material/SearchRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
+import { getRequestLifecycleSummary } from '../requests/RequestLifecycleCard'
 
 export interface RequestItem {
   id: string
@@ -19,6 +20,7 @@ export interface RequestItem {
   requesterName?: string
   priority?: string
   department?: string
+  fields?: Record<string, any>
 }
 
 export interface LiventoRequestsViewProps {
@@ -287,15 +289,25 @@ export const LiventoRequestsView: React.FC<LiventoRequestsViewProps> = ({
                       </td>
 
                       <td>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 700,
-                            color: req.status.includes('COMP') ? '#16a34a' : '#0284c7',
-                          }}
-                        >
-                          {req.status}
-                        </span>
+                        {(() => {
+                          const lc = getRequestLifecycleSummary(req.status, req.serviceName, req.fields)
+                          return (
+                            <div>
+                              <span
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                  color: lc.color === 'success' ? '#16a34a' : lc.color === 'error' ? '#dc2626' : lc.color === 'warning' ? '#d97706' : '#0284c7',
+                                }}
+                              >
+                                {lc.label}
+                              </span>
+                              <div style={{ fontSize: 10, color: '#64748b' }}>
+                                Stage {lc.stepIndex}/{lc.totalSteps}
+                              </div>
+                            </div>
+                          )
+                        })()}
                       </td>
 
                       <td>

@@ -57,7 +57,7 @@ import PasswordSettings from './auth/PasswordSettings'
 import UserAccessPage from './auth/UserAccessPage'
 import ProblemManagement, { type ProblemRecord } from './problems/ProblemManagement'
 import ChangeManagement from './changes/ChangeManagement'
-import { useAuth } from './auth/AuthContext'
+import { useAuth, useOptionalAuth } from './auth/AuthContext'
 import type { PortalUser } from './auth/AuthContext'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { LiventoAppShell } from './livento/LiventoAppShell'
@@ -71,7 +71,7 @@ import { RequestDetailView } from './requests/RequestDetailView'
 import type { CatalogServiceItem } from './requests/catalogData'
 
 /** Table view item representing an employee service request in the portal. */
-type Request = { id: string; backendId?: string; serviceNowSysId?: string; serviceNowReqNumber?: string; serviceNowRitmNumber?: string; serviceNowNumber?: string; title: string; category: string; status: string; date: string; createdAt?: string; color: string; description?: string; requesterId?: string; requestedForId?: string; approverId?: string }
+type Request = { id: string; backendId?: string; serviceNowSysId?: string; serviceNowReqNumber?: string; serviceNowRitmNumber?: string; serviceNowNumber?: string; title: string; category: string; status: string; date: string; createdAt?: string; color: string; description?: string; requesterId?: string; requestedForId?: string; approverId?: string; fields?: Record<string, any> }
 
 /** Pending approval item displayed in the manager/approver queue. */
 type Approval = { id: string; requestId: string; requestNumber: string; title: string; employee: string; initials: string; requested: string; decision?: string }
@@ -632,7 +632,10 @@ export default function App() {
     setActive(isManagerAdmin ? 'Admin dashboard' : 'Overview')
     setRequests([])
     setApprovals([])
+    setChangesList([])
+    setChangesCount(0)
     setIncidentRows([])
+    setProblems([])
     setSelectedService(null)
     setRequestFields({})
     setReceipt(null)
@@ -717,7 +720,7 @@ export default function App() {
     setWorkspaceLoading(true); setWorkspaceError('')
     try {
       // 1. Live ServiceNow Integration fetches & Northstar request service fetches
-      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes, localRequestsRes, approvalResponse] = await Promise.all([
+      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes, localRequestsRes, approvalResponse, approvalHistoryResponse] = await Promise.all([
         apiFetch('/api/integration/incidents?limit=50').catch(() => null),
         apiFetch('/api/integration/requests?limit=50').catch(() => null),
         apiFetch('/api/integration/changes?limit=50').catch(() => null),
@@ -725,6 +728,7 @@ export default function App() {
         apiFetch('/api/integration/dashboard/stats').catch(() => null),
         apiFetch('/api/requests?page=0&size=50').catch(() => null),
         apiFetch('/api/approvals/pending').catch(() => null),
+        apiFetch('/api/approvals/history').catch(() => null),
       ])
 
       let loadedIncidents = false
@@ -747,6 +751,7 @@ export default function App() {
             color: 'amber',
             description: r.description || '',
             requesterId: r.requestedForId || r.requesterId || user?.username || 'Employee',
+            fields: r.fields || {},
             serviceNowNumber: r.fields?.serviceNowNumber || r.fields?.serviceNowReqNumber || (r.requestNumber?.startsWith('REQ') ? r.requestNumber : undefined),
                 serviceNowReqNumber: r.fields?.serviceNowReqNumber || (r.requestNumber?.startsWith('REQ') ? r.requestNumber : undefined),
             serviceNowRitmNumber: r.fields?.serviceNowRitmNumber,
@@ -906,15 +911,33 @@ export default function App() {
         if (stats.totalChanges) setChangesCount(stats.totalChanges)
       }
 
-      if (approvalResponse && approvalResponse.ok) {
-        const approvalData = await approvalResponse.json() as any[]
-        if (Array.isArray(approvalData)) {
-          setApprovals(approvalData.filter((a) => a.decision === 'PENDING').map((a) => ({
-            id: a.id, requestId: a.requestId, requestNumber: a.requestNumber, title: a.serviceName,
-            employee: a.requesterId, initials: (a.requesterId || 'NA').slice(0, 2).toUpperCase(),
-            requested: new Date(a.createdAt).toLocaleDateString(),
-          })))
+      const approvalRowsById = new Map<string, any>()
+      const ingestApprovals = (items: any[]) => {
+        for (const a of items) {
+          if (a?.id && !approvalRowsById.has(a.id)) {
+            approvalRowsById.set(a.id, {
+              id: a.id,
+              requestId: a.requestId,
+              requestNumber: a.requestNumber,
+              title: a.serviceName,
+              employee: a.requesterId,
+              initials: (a.requesterId || 'NA').slice(0, 2).toUpperCase(),
+              requested: new Date(a.createdAt).toLocaleDateString(),
+              decision: a.decision || 'PENDING',
+            })
+          }
         }
+      }
+      if (approvalResponse && approvalResponse.ok) {
+        const pendingData = await approvalResponse.json() as any[]
+        if (Array.isArray(pendingData)) ingestApprovals(pendingData.filter((a) => a.decision === 'PENDING'))
+      }
+      if (approvalHistoryResponse && approvalHistoryResponse.ok) {
+        const historyData = await approvalHistoryResponse.json() as any[]
+        if (Array.isArray(historyData)) ingestApprovals(historyData)
+      }
+      if (approvalRowsById.size > 0 || (approvalResponse && approvalResponse.ok)) {
+        setApprovals(Array.from(approvalRowsById.values()))
       }
 
       // Fallback for incidents if integration endpoint was empty
@@ -1034,7 +1057,7 @@ export default function App() {
     void loadWorkspace()
     const timer = window.setInterval(() => {
       void loadWorkspace()
-    }, 20000)
+    }, 60000)
     return () => window.clearInterval(timer)
   }, [user?.id, apiFetch])
   useEffect(() => {
@@ -1213,6 +1236,7 @@ export default function App() {
           approverId: payload.approverId,
           serviceNowNumber: snNumber,
           serviceNowRitmNumber: result.fields?.serviceNowRitmNumber,
+          fields: result.fields || {},
         },
         ...current.filter((c) => c.id !== requestNumber && c.backendId !== result.id),
       ])
@@ -1932,7 +1956,7 @@ export default function App() {
       openIncidentsCount={incidentRows.filter((i) => !['RESOLVED','CLOSED'].includes(i.status)).length}
       p1IncidentsCount={incidentRows.filter((i) => i.priority?.includes('1') || i.priority?.toLowerCase().includes('critical')).length}
       requestsCount={requests.length}
-      pendingApprovalsCount={approvals.length}
+      pendingApprovalsCount={approvals.filter((a) => !a.decision || a.decision === 'PENDING').length}
       problemsCount={problems.filter((p) => !['RESOLVED', 'CLOSED'].includes(p.status?.toUpperCase() || '')).length}
       changesCount={changesCount}
       catalogItems={liveCatalog.map((item) => ({ name: item.name || '', description: item.short_description || '', category: typeof item.category === 'object' ? item.category?.display_value : item.category }))}
@@ -2265,65 +2289,163 @@ export default function App() {
             </Button>
           </Paper>
         ) : active === 'Request Detail' && requestDetail ? (
-          <RequestDetailView
-            request={{
-              id: requestDetail.id,
-              requestNumber: requestDetail.requestNumber || requestDetail.id,
-              serviceName: requestDetail.serviceName || 'Service Request',
-              category: (requestDetail as any).category || 'Standard Catalog',
-              status: requestDetail.status,
-              urgency: (requestDetail as any).urgency || '3 - Moderate',
-              priority: (requestDetail as any).priority || '3 - Moderate',
-              justification: requestDetail.description,
-              deliveryLocation: (requestDetail as any).deliveryLocation || requestDetail.fields?.deliveryLocation || 'Corporate HQ',
-              specialInstructions: (requestDetail as any).specialInstructions,
-              requesterName: user?.id === requestDetail.requesterId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === requestDetail.requesterId)?.fullName || requestDetail.requesterId,
-              requestedForName: user?.id === requestDetail.requestedForId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === requestDetail.requestedForId)?.fullName || requestDetail.requestedForId,
-              approverName: approvers.find((candidate) => candidate.id === requestDetail.approverId)?.fullName,
-              createdAt: requestDetail.createdAt,
-              variables: requestDetail.fields || {},
-              servicenowReqNumber: requestDetail.fields?.serviceNowReqNumber || (requestDetail as any).servicenowReqNumber,
-              servicenowRitmNumber: requestDetail.fields?.serviceNowRitmNumber || (requestDetail as any).servicenowRitmNumber,
-              servicenowSyncStatus: (requestDetail as any).syncStatus || (requestDetail.externalId ? 'SYNCHRONIZED' : 'IN_PROGRESS'),
-            }}
-            timeline={requestHistory.map((h) => ({
-              action: h.action,
-              actorName: (h as any).actorName || h.actorId || 'System Process',
-              comments: h.comment || (h as any).note || '',
-              timestamp: h.createdAt || Date.now(),
-            }))}
-            onBack={() => { setActive('Requests'); setRequestDetail(null) }}
-            onSyncWithServiceNow={async () => {
-              if (/^[0-9a-f]{32}$/i.test(requestDetail.id)) {
-                const refreshed = await loadServiceNowRequestDetail(requestDetail.id)
-                setRequestDetail(refreshed)
-                void loadWorkspace()
-                return
-              }
-              const missingExternalLink = !requestDetail.externalId || requestDetail.externalSystem?.toLowerCase() !== 'servicenow'
-              const endpoint = missingExternalLink ? 'retry' : 'sync'
-              const res = await apiFetch(`/api/requests/${requestDetail.id}/${endpoint}`, { method: 'POST' })
-              if (!res.ok) {
-                const error = await res.json().catch(() => ({}))
-                throw new Error(error.message || `ServiceNow ${endpoint} failed (${res.status})`)
-              }
-              const updated = await res.json() as RequestDetail
-              setRequestDetail(updated)
-              const hasExternalLink = Boolean(updated.externalId && updated.externalSystem?.toLowerCase() === 'servicenow')
-              if (!hasExternalLink) throw new Error('ServiceNow has not confirmed this request yet. The local request is preserved and can be retried.')
-              setToast('Synchronized successfully with ServiceNow.')
+          (() => {
+            const isLocalRequest = !/^[0-9a-f]{32}$/i.test(requestDetail.id)
+            const matchingApproval = approvals.find(
+              (a) => a.requestId === requestDetail.id || a.requestNumber === requestDetail.requestNumber,
+            )
+            const hasManagerRole =
+              isManagerAdmin ||
+              user?.role === 'MANAGER' ||
+              Boolean(user?.roles?.some((r) => ['MANAGER', 'MANAGER_ADMIN', 'ADMIN'].includes(r)))
+            const hasFulfillRole =
+              hasManagerRole ||
+              Boolean(
+                user?.roles?.some((r) =>
+                  ['ASSET_MANAGER', 'ASSET_TECHNICIAN', 'ITSM_ANALYST', 'ITSM_MANAGER'].includes(r),
+                ),
+              )
+            const canCancelReq =
+              isLocalRequest &&
+              (isManagerAdmin ||
+                user?.id === requestDetail.requesterId ||
+                user?.id === requestDetail.requestedForId)
+
+            const refreshCurrentRequestDetail = async () => {
+              const [detailRes, histRes] = await Promise.all([
+                apiFetch(`/api/requests/${requestDetail.id}`),
+                apiFetch(`/api/requests/${requestDetail.id}/history`),
+              ])
+              if (detailRes.ok) setRequestDetail((await detailRes.json()) as RequestDetail)
+              if (histRes.ok) setRequestHistory((await histRes.json()) as RequestHistoryRow[])
               void loadWorkspace()
-            }}
-            onCancelRequest={/^[0-9a-f]{32}$/i.test(requestDetail.id) ? undefined : async () => {
-              const res = await apiFetch(`/api/requests/${requestDetail.id}/cancel`, { method: 'POST' })
-              if (res.ok) {
-                const updated = await res.json() as RequestDetail
-                setRequestDetail(updated)
-                setToast('Request cancelled.')
-                void loadWorkspace()
-              }
-            }}
-          />
+            }
+
+            return (
+              <RequestDetailView
+                request={{
+                  id: requestDetail.id,
+                  requestNumber: requestDetail.requestNumber || requestDetail.id,
+                  serviceName: requestDetail.serviceName || 'Service Request',
+                  category: (requestDetail as any).category || 'Standard Catalog',
+                  status: requestDetail.status,
+                  urgency: (requestDetail as any).urgency || requestDetail.fields?.urgency || '3 - Moderate',
+                  priority: (requestDetail as any).priority || '3 - Moderate',
+                  justification: requestDetail.description,
+                  deliveryLocation: (requestDetail as any).deliveryLocation || requestDetail.fields?.deliveryLocation || 'Corporate HQ',
+                  specialInstructions: (requestDetail as any).specialInstructions,
+                  requesterName: user?.id === requestDetail.requesterId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === requestDetail.requesterId)?.fullName || requestDetail.requesterId,
+                  requestedForName: user?.id === requestDetail.requestedForId ? user.fullName : impersonationUsers.find((candidate) => candidate.id === requestDetail.requestedForId)?.fullName || requestDetail.requestedForId,
+                  approverName: approvers.find((candidate) => candidate.id === requestDetail.approverId)?.fullName || requestDetail.fields?.approverName,
+                  createdAt: requestDetail.createdAt,
+                  updatedAt: requestDetail.updatedAt,
+                  variables: requestDetail.fields || {},
+                  servicenowReqNumber: requestDetail.fields?.serviceNowReqNumber || (requestDetail as any).servicenowReqNumber,
+                  servicenowRitmNumber: requestDetail.fields?.serviceNowRitmNumber || (requestDetail as any).servicenowRitmNumber,
+                  servicenowSyncStatus: requestDetail.fields?.syncStatus || (requestDetail as any).syncStatus || (requestDetail.externalId ? 'SYNCHRONIZED' : 'IN_PROGRESS'),
+                }}
+                timeline={requestHistory.map((h) => ({
+                  action: h.action,
+                  actorName: (h as any).actorName || h.actorId || 'System Process',
+                  comments: h.comment || (h as any).note || '',
+                  timestamp: h.createdAt || Date.now(),
+                }))}
+                canApprove={Boolean(matchingApproval) && hasManagerRole}
+                canReview={isLocalRequest && hasManagerRole}
+                canFulfill={isLocalRequest && hasFulfillRole}
+                canCancel={canCancelReq}
+                onBack={() => { setActive('Requests'); setRequestDetail(null) }}
+                onApprove={matchingApproval ? async () => {
+                  const res = await apiFetch(`/api/approvals/${matchingApproval.id}/approve`, {
+                    method: 'POST',
+                    body: JSON.stringify({ comment: 'Approved from Request Lifecycle view' }),
+                  })
+                  if (!res.ok) {
+                    const err = await res.json().catch(() => ({}))
+                    throw new Error(err.message || `Approval failed (${res.status})`)
+                  }
+                  setToast('Request approved.')
+                  await refreshCurrentRequestDetail()
+                } : undefined}
+                onReject={matchingApproval ? async (reason) => {
+                  const res = await apiFetch(`/api/approvals/${matchingApproval.id}/reject`, {
+                    method: 'POST',
+                    body: JSON.stringify({ comment: reason }),
+                  })
+                  if (!res.ok) {
+                    const err = await res.json().catch(() => ({}))
+                    throw new Error(err.message || `Rejection failed (${res.status})`)
+                  }
+                  setToast('Request rejected.')
+                  await refreshCurrentRequestDetail()
+                } : undefined}
+                onCompleteReview={isLocalRequest ? async (notes) => {
+                  const res = await apiFetch(`/api/requests/${requestDetail.id}/review`, {
+                    method: 'POST',
+                    body: JSON.stringify(notes ? { notes } : {}),
+                  })
+                  if (!res.ok) {
+                    const err = await res.json().catch(() => ({}))
+                    throw new Error(err.message || `Review step failed (${res.status})`)
+                  }
+                  setToast('Manager/IT Review completed; fulfillment started.')
+                  await refreshCurrentRequestDetail()
+                } : undefined}
+                onCompleteFulfillment={isLocalRequest ? async (assetTag, notes) => {
+                  const res = await apiFetch(`/api/requests/${requestDetail.id}/fulfill`, {
+                    method: 'POST',
+                    body: JSON.stringify({ ...(assetTag ? { assetTag } : {}), ...(notes ? { notes } : {}) }),
+                  })
+                  if (!res.ok) {
+                    const err = await res.json().catch(() => ({}))
+                    throw new Error(err.message || `Fulfillment closure failed (${res.status})`)
+                  }
+                  setToast('Fulfillment completed and request closed.')
+                  await refreshCurrentRequestDetail()
+                } : undefined}
+                onSyncWithServiceNow={async () => {
+                  if (/^[0-9a-f]{32}$/i.test(requestDetail.id)) {
+                    const refreshed = await loadServiceNowRequestDetail(requestDetail.id)
+                    setRequestDetail(refreshed)
+                    void loadWorkspace()
+                    return
+                  }
+                  const missingExternalLink = !requestDetail.externalId || requestDetail.externalSystem?.toLowerCase() !== 'servicenow'
+                  const endpoint = missingExternalLink ? 'retry' : 'sync'
+                  const res = await apiFetch(`/api/requests/${requestDetail.id}/${endpoint}`, { method: 'POST' })
+                  if (!res.ok) {
+                    const error = await res.json().catch(() => ({}))
+                    throw new Error(error.message || `ServiceNow ${endpoint} failed (${res.status})`)
+                  }
+                  const updated = await res.json() as RequestDetail
+                  setRequestDetail(updated)
+                  const hasExternalLink = Boolean(updated.externalId && updated.externalSystem?.toLowerCase() === 'servicenow')
+                  if (!hasExternalLink) throw new Error('ServiceNow has not confirmed this request yet. The local request is preserved and can be retried.')
+                  setToast('Synchronized successfully with ServiceNow.')
+                  await refreshCurrentRequestDetail()
+                }}
+                onRetryServiceNow={isLocalRequest ? async () => {
+                  const res = await apiFetch(`/api/requests/${requestDetail.id}/retry`, { method: 'POST' })
+                  if (!res.ok) {
+                    const err = await res.json().catch(() => ({}))
+                    throw new Error(err.message || `ServiceNow retry failed (${res.status})`)
+                  }
+                  setToast('ServiceNow sync retry succeeded.')
+                  await refreshCurrentRequestDetail()
+                } : undefined}
+                onCancelRequest={!isLocalRequest ? undefined : async () => {
+                  const res = await apiFetch(`/api/requests/${requestDetail.id}/cancel`, { method: 'POST' })
+                  if (res.ok) {
+                    setToast('Request cancelled.')
+                    await refreshCurrentRequestDetail()
+                  } else {
+                    const err = await res.json().catch(() => ({}))
+                    throw new Error(err.message || `Cancellation failed (${res.status})`)
+                  }
+                }}
+              />
+            )
+          })()
         ) : active === 'Service Details' && selectedCatalogItem ? (
           <ServiceDetailView
             service={selectedCatalogItem}
@@ -2368,6 +2490,7 @@ export default function App() {
               servicenowReqNumber: r.serviceNowReqNumber || (r.serviceNowNumber?.startsWith('REQ') ? r.serviceNowNumber : undefined),
               servicenowRitmNumber: r.serviceNowRitmNumber,
               serviceNowSysId: r.serviceNowSysId,
+              fields: r.fields,
             }))}
             loading={workspaceLoading}
             error={workspaceError || null}
@@ -2997,7 +3120,7 @@ export default function App() {
             <Paper className="content-card"><Box className="section-heading in-card"><Box><Typography variant="h6">Your requests</Typography><Typography className="section-note">Requests are saved to your account and remain here after you sign out.</Typography></Box><Button variant="outlined" startIcon={<ControlPointRounded />} onClick={() => setActive('Service catalog')}>New request</Button></Box><RequestTable requests={requests} onOpen={openRequest} /></Paper>
           )}
         </> : active === 'Approvals' ? <>
-          <Paper className="content-card"><Box className="section-heading in-card"><Box><Typography variant="h6">Approval queue</Typography><Typography className="section-note">Only the employee selected as approver can decide.</Typography></Box><Chip size="small" label={`${approvals.length} pending`} color="warning" variant="outlined" /></Box>
+          <Paper className="content-card"><Box className="section-heading in-card"><Box><Typography variant="h6">Approval queue</Typography><Typography className="section-note">Only the employee selected as approver can decide.</Typography></Box><Chip size="small" label={`${approvals.filter((a) => !a.decision || a.decision === 'PENDING').length} pending`} color="warning" variant="outlined" /></Box>
             <ApprovalQueue approvals={approvals} onApprove={(id) => void decideApproval(id,true)} onReject={(id) => void decideApproval(id,false)} />
           </Paper>
         </> : active === 'Overview' ? <>
@@ -3007,11 +3130,11 @@ export default function App() {
           </Paper>
           <Box className="stat-grid">
             <StatCard label="Requests" value={String(requests.length)} delta="Saved for your account" icon={<ReceiptLongRounded />} tint="tint-blue" />
-            <StatCard label="Pending approvals" value={String(approvals.length)} delta="Assigned to your account" icon={<TaskAltRounded />} tint="tint-orange" />
+            <StatCard label="Pending approvals" value={String(approvals.filter((a) => !a.decision || a.decision === 'PENDING').length)} delta="Assigned to your account" icon={<TaskAltRounded />} tint="tint-orange" />
             <StatCard label="Active incidents" value={String(incidentRows.filter((i) => !['RESOLVED','CLOSED'].includes(i.status)).length)} delta="Operational issues" icon={<SupportAgentRounded />} tint="tint-green" />
           </Box>
           <Box className="dashboard-grid"><Paper className="content-card requests-card"><Box className="section-heading in-card"><Box><Typography variant="h6">Recent requests</Typography><Typography className="section-note">Requests submitted during this session</Typography></Box><Button endIcon={<KeyboardArrowRightRounded />} onClick={() => setActive('Requests')}>View all</Button></Box><RequestTable requests={requests.slice(0, 3)} compact /></Paper>
-            {user.role === 'MANAGER_ADMIN' && <Paper className="content-card approval-card"><Box className="section-heading in-card"><Box><Typography variant="h6">Needs your attention</Typography><Typography className="section-note">Requests awaiting your approval</Typography></Box><Chip size="small" label={`${approvals.length} pending`} color="warning" variant="outlined" /></Box>{approvals.slice(0,3).map((approval) => <Box className="approval-item" key={approval.id}><Typography className="approval-title">{approval.requestNumber} · {approval.title}</Typography><Button size="small" onClick={() => setActive('Approvals')}>Review</Button></Box>)}{approvals.length === 0 && <Typography color="text.secondary" sx={{ py: 2 }}>No pending approvals.</Typography>}</Paper>}
+            {user.role === 'MANAGER_ADMIN' && <Paper className="content-card approval-card"><Box className="section-heading in-card"><Box><Typography variant="h6">Needs your attention</Typography><Typography className="section-note">Requests awaiting your approval</Typography></Box><Chip size="small" label={`${approvals.filter((a) => !a.decision || a.decision === 'PENDING').length} pending`} color="warning" variant="outlined" /></Box>{approvals.filter((a) => !a.decision || a.decision === 'PENDING').slice(0,3).map((approval) => <Box className="approval-item" key={approval.id}><Typography className="approval-title">{approval.requestNumber} · {approval.title}</Typography><Button size="small" onClick={() => setActive('Approvals')}>Review</Button></Box>)}{approvals.filter((a) => !a.decision || a.decision === 'PENDING').length === 0 && <Typography color="text.secondary" sx={{ py: 2 }}>No pending approvals.</Typography>}</Paper>}
           </Box>
           <Box className="section-heading catalog-heading">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
@@ -4265,7 +4388,9 @@ export function ApprovalQueue({ approvals, onApprove, onReject }: { approvals: A
  * - Enforces required field validation before enabling the 'Submit' button.
  */
 export function ServiceRequestForm({ service, dynamicForm, values, setValues, approvers, approversLoading: _approversLoading, busy, onCancel, onSubmit }: { service: string; dynamicForm?: { intro: string; fields: RequestField[] } | null; values: Record<string, string>; setValues: (values: Record<string, string>) => void; approvers: Approver[]; approversLoading: boolean; busy: boolean; onCancel: () => void; onSubmit: () => void }) {
-  const { user, apiFetch } = useAuth()
+  const auth = useOptionalAuth()
+  const user = auth?.user ?? null
+  const apiFetch = auth?.apiFetch ?? fetch
   const [copied, setCopied] = useState(false)
   const currentReqNumber = values.requestNumber || 'REQ0010010'
   const assignedManager = user?.managerId && user.managerId !== user.id && user.managerName

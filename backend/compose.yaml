@@ -18,6 +18,8 @@ services:
       SERVICENOW_CLIENT_ID: ${SERVICENOW_CLIENT_ID:-}
       SERVICENOW_CLIENT_SECRET: ${SERVICENOW_CLIENT_SECRET:-}
       SERVICENOW_TOKEN_URI: ${SERVICENOW_TOKEN_URI:-}
+      SERVICENOW_USERNAME: ${SERVICENOW_USERNAME:-}
+      SERVICENOW_PASSWORD: ${SERVICENOW_PASSWORD:-}
     depends_on:
       - service-registry
 
@@ -34,9 +36,11 @@ services:
       JWT_SIGNING_SECRET: ${JWT_SIGNING_SECRET:?Set JWT_SIGNING_SECRET in backend/.env}
       JWT_ISSUER_URI: ${JWT_ISSUER_URI:-northstar-auth}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-northstar-portal}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-yashasvi}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@northstar.local}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?Set BOOTSTRAP_ADMIN_PASSWORD in backend/.env}
-      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Northstar Administrator}
+      BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Yashasvi}
+      SERVICENOW_INTEGRATION_URL: http://servicenow-integration:8089/integration
       PORTAL_IMPERSONATION_ENABLED: ${PORTAL_IMPERSONATION_ENABLED:-true}
     depends_on:
       service-registry:
@@ -87,7 +91,11 @@ services:
     command: >-
       mysql -hmysql -uroot -p"$$MYSQL_ROOT_PASSWORD" -e
       "CREATE DATABASE IF NOT EXISTS northstar_incident_service CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+      CREATE DATABASE IF NOT EXISTS problem_db CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
+      CREATE DATABASE IF NOT EXISTS change_management CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
       GRANT ALL PRIVILEGES ON northstar_incident_service.* TO '$$MYSQL_USER'@'%';
+      GRANT ALL PRIVILEGES ON problem_db.* TO '$$MYSQL_USER'@'%';
+      GRANT ALL PRIVILEGES ON change_management.* TO '$$MYSQL_USER'@'%';
       FLUSH PRIVILEGES;"
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in backend/.env}
@@ -156,6 +164,45 @@ services:
       incident-schema-init:
         condition: service_completed_successfully
 
+  problem-service:
+    build:
+      context: ./problem-service
+      dockerfile: Dockerfile
+    environment:
+      PORT: 8089
+      EUREKA_URL: http://service-registry:8761/eureka/
+      MYSQL_URL: jdbc:mysql://mysql:3306/problem_db?serverTimezone=UTC
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER in backend/.env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in backend/.env}
+      JWT_SIGNING_SECRET: ${JWT_SIGNING_SECRET:?Set JWT_SIGNING_SECRET in backend/.env}
+    depends_on:
+      service-registry:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+      incident-schema-init:
+        condition: service_completed_successfully
+
+  change-service:
+    build:
+      context: ./change-service
+      dockerfile: Dockerfile
+    environment:
+      PORT: 8091
+      EUREKA_URL: http://service-registry:8761/eureka/
+      MYSQL_URL: jdbc:mysql://mysql:3306/change_management?serverTimezone=UTC
+      MYSQL_USER: ${MYSQL_USER:?Set MYSQL_USER in backend/.env}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in backend/.env}
+      OPEN_ACCESS: "true"
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173
+    depends_on:
+      service-registry:
+        condition: service_started
+      mysql:
+        condition: service_healthy
+      incident-schema-init:
+        condition: service_completed_successfully
+
   api-gateway:
     build:
       context: .
@@ -163,7 +210,6 @@ services:
         MODULE: api-gateway
     environment:
       PORT: 8080
-      SPRING_PROFILES_ACTIVE: local
       EUREKA_URL: http://service-registry:8761/eureka/
       JWT_SIGNING_SECRET: ${JWT_SIGNING_SECRET:?Set JWT_SIGNING_SECRET in backend/.env}
       JWT_ISSUER_URI: ${JWT_ISSUER_URI:-northstar-auth}
@@ -177,6 +223,8 @@ services:
       - incident-service
       - servicenow-integration
       - catalog-service
+      - problem-service
+      - change-service
 
   frontend:
     build:

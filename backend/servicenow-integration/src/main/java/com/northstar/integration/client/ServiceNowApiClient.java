@@ -107,7 +107,7 @@ public class ServiceNowApiClient {
     @SuppressWarnings("unchecked")
     public Map<String, Object> createRecord(String table, Map<String, Object> payload) {
         requireConfiguration();
-        return circuitBreakers.create("serviceNow").run(
+        return circuitBreakers.create("serviceNowWrite").run(
                 () -> {
                     String authHeader = buildAuthorizationHeader();
                     Map<String, Object> body = restClient.post()
@@ -123,6 +123,11 @@ public class ServiceNowApiClient {
                     return (Map<String, Object>) result;
                 },
                 failure -> {
+                    if (failure instanceof RestClientResponseException rce && rce.getStatusCode().is4xxClientError()) {
+                        String detail = extractServiceNowErrorMessage(rce);
+                        log.warn("ServiceNow {} creation rejected: {}", table, detail);
+                        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, detail);
+                    }
                     log.error("ServiceNow {} creation failed: {}", table, failure.getMessage(), failure);
                     throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "ServiceNow " + table + " creation failed");
                 });
@@ -134,7 +139,7 @@ public class ServiceNowApiClient {
     @SuppressWarnings("unchecked")
     public Map<String, Object> updateRecord(String table, String sysId, Map<String, Object> payload) {
         requireConfiguration();
-        return circuitBreakers.create("serviceNow").run(
+        return circuitBreakers.create("serviceNowWrite").run(
                 () -> {
                     String authHeader = buildAuthorizationHeader();
                     Map<String, Object> body = restClient.patch()
@@ -756,12 +761,23 @@ public class ServiceNowApiClient {
     }
 
     /**
-     * Submits a new change request to the ServiceNow Table API.
+     * Submits a new change request to the ServiceNow Table API, explicitly mapping
+     * {@code chg_model} so ServiceNow Change Models preserve Standard vs Normal vs Emergency types.
      */
     public Map<String, Object> createChange(Map<String, Object> payload) {
         Map<String, Object> normalized = new HashMap<>(payload);
-        if (normalized.get("type") != null) {
-            normalized.put("type", String.valueOf(normalized.get("type")).trim().toLowerCase());
+        String cleanType = normalized.get("type") != null
+                ? String.valueOf(normalized.get("type")).trim().toLowerCase()
+                : "normal";
+        normalized.put("type", cleanType);
+        switch (cleanType) {
+            case "standard" -> {
+                normalized.putIfAbsent("chg_model", "e55d0bfec343101035ae3f52c1d3ae49");
+                normalized.putIfAbsent("approval", "approved");
+                normalized.putIfAbsent("u_cab_status", "Approved");
+            }
+            case "emergency" -> normalized.putIfAbsent("chg_model", "62d10fa1c303101035ae3f52c1d3aec1");
+            default -> normalized.putIfAbsent("chg_model", "007c4001c343101035ae3f52c1d3aeb2");
         }
         normalized.putIfAbsent("active", true);
         return createRecord("change_request", normalized);

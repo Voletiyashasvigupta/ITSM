@@ -32,6 +32,18 @@ public class ChangeProxyController {
     private static final Set<String> POST_CAB_STATES = Set.of("-2", "-1", "0", "3");
     private static final Set<String> CREATE_ALLOWED_ROLES = Set.of(
             "MANAGER", "MANAGER_ADMIN", "ADMIN", "CHANGE_MANAGER", "ITSM_MANAGER");
+    private static final Set<String> ADMIN_TRANSITION_ROLES = Set.of("ADMIN", "MANAGER_ADMIN");
+    private static final Map<String, String> CATEGORY_ASSIGNMENT_GROUPS = Map.of(
+            "network", "653a23ce2fbc17107528118a6fa4e3b0",
+            "telecom", "653a23ce2fbc17107528118a6fa4e3b0",
+            "hardware", "4a3a63ce2fbc17107528118a6fa4e326",
+            "system software", "a23a63ce2fbc17107528118a6fa4e34a",
+            "database", "a23a63ce2fbc17107528118a6fa4e34a",
+            "applications software", "c38f00f4530360100999ddeeff7b1298",
+            "software", "c38f00f4530360100999ddeeff7b1298",
+            "service", "803c3c2e2f34d7107528118a6fa4e365",
+            "documentation", "d74c3c2e2f34d7107528118a6fa4e310",
+            "other", "d74c3c2e2f34d7107528118a6fa4e310");
 
     private final ServiceNowApiClient client;
 
@@ -80,6 +92,11 @@ public class ChangeProxyController {
         }
         if (!resolvedRequester.isBlank()) {
             enriched.put("requested_by", resolvedRequester);
+        }
+        String categoryVal = stringValue(enriched.get("category")).toLowerCase();
+        String mappedGroup = CATEGORY_ASSIGNMENT_GROUPS.get(categoryVal);
+        if (mappedGroup != null && stringValue(enriched.get("assignment_group")).isBlank()) {
+            enriched.put("assignment_group", mappedGroup);
         }
         return client.createChange(enriched);
     }
@@ -164,6 +181,7 @@ public class ChangeProxyController {
     @PostMapping("/{sysId}/transition")
     public Map<String, Object> transitionChange(
             @PathVariable("sysId") String sysId,
+            @RequestHeader(value = "X-Authenticated-Roles", required = false) String callerRoles,
             @RequestHeader(value = "X-Authenticated-Username", required = false) String callerUsername,
             @RequestBody Map<String, Object> payload) {
         String targetState = stringValue(payload.get("targetState"));
@@ -180,7 +198,7 @@ public class ChangeProxyController {
             if (!VALID_TRANSITION_STATES.contains(targetState)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported target state: " + targetState);
             }
-            if (!"admin".equals(uname)) {
+            if (!"admin".equals(uname) && !hasAnyRole(callerRoles, ADMIN_TRANSITION_ROLES)) {
                 throw new ResponseStatusException(
                         HttpStatus.FORBIDDEN,
                         "Only admin can Schedule, Implement, Review, Close, or Cancel a Change Request.");
@@ -259,11 +277,15 @@ public class ChangeProxyController {
     }
 
     private static boolean hasCreateRole(String callerRoles) {
+        return hasAnyRole(callerRoles, CREATE_ALLOWED_ROLES);
+    }
+
+    private static boolean hasAnyRole(String callerRoles, Set<String> allowedRoles) {
         if (callerRoles == null || callerRoles.isBlank()) {
             return false;
         }
         for (String token : callerRoles.split(",")) {
-            if (CREATE_ALLOWED_ROLES.contains(token.trim().toUpperCase())) {
+            if (allowedRoles.contains(token.trim().toUpperCase())) {
                 return true;
             }
         }

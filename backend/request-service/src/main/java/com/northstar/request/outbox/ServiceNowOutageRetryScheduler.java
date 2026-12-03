@@ -3,10 +3,12 @@ package com.northstar.request.outbox;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.northstar.request.entity.RequestHistoryEntity;
+import com.northstar.request.entity.RequestStatus;
 import com.northstar.request.entity.ServiceRequestEntity;
 import com.northstar.request.integration.ServiceNowRequestClient;
 import com.northstar.request.repository.RequestHistoryRepository;
 import com.northstar.request.repository.ServiceRequestRepository;
+import com.northstar.request.service.CatalogWorkflowPolicy;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -38,15 +40,27 @@ public class ServiceNowOutageRetryScheduler {
     private final RequestHistoryRepository history;
     private final ServiceNowRequestClient serviceNowClient;
     private final ObjectMapper mapper;
+    private final String reviewFlagField;
 
     public ServiceNowOutageRetryScheduler(ServiceRequestRepository requests,
                                           RequestHistoryRepository history,
                                           ServiceNowRequestClient serviceNowClient,
                                           ObjectMapper mapper) {
+        this(requests, history, serviceNowClient, mapper, CatalogWorkflowPolicy.DEFAULT_REVIEW_FLAG_FIELD);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ServiceNowOutageRetryScheduler(ServiceRequestRepository requests,
+                                          RequestHistoryRepository history,
+                                          ServiceNowRequestClient serviceNowClient,
+                                          ObjectMapper mapper,
+                                          @org.springframework.beans.factory.annotation.Value("${servicenow.review-flag-field:" + CatalogWorkflowPolicy.DEFAULT_REVIEW_FLAG_FIELD + "}") String reviewFlagField) {
         this.requests = requests;
         this.history = history;
         this.serviceNowClient = serviceNowClient;
         this.mapper = mapper;
+        this.reviewFlagField = (reviewFlagField == null || reviewFlagField.isBlank())
+                ? CatalogWorkflowPolicy.DEFAULT_REVIEW_FLAG_FIELD : reviewFlagField.trim();
     }
 
     @Scheduled(fixedDelay = 10000, initialDelay = 10000)
@@ -105,8 +119,14 @@ public class ServiceNowOutageRetryScheduler {
             Map<String, Object> snPayload = new HashMap<>();
             snPayload.put("short_description", req.getServiceName());
             snPayload.put("correlation_id", req.getIdempotencyKey());
-            snPayload.put("variables", new HashMap<>(fields));
-            snPayload.put("requested_for", req.getRequestedForId());
+            Map<String, Object> snVars = new HashMap<>(fields);
+            CatalogWorkflowPolicy.enrichServiceNowVariables(req.getServiceName(), fields, snVars);
+            snPayload.put("variables", snVars);
+            CatalogWorkflowPolicy.applyInitialReviewFlag(req.getServiceName(), fields, snPayload, reviewFlagField);
+            String requestedFor = CatalogWorkflowPolicy.firstNonBlank(
+                    fields.get("username"), fields.get("userEmail"), fields.get("email"), req.getRequestedForId());
+            snPayload.put("requested_for", requestedFor);
+            snPayload.put("opened_by", requestedFor);
 
             String catItemId = fields.get("cat_item");
             if (catItemId == null || catItemId.isBlank()) catItemId = fields.get("sys_id");
@@ -142,6 +162,10 @@ public class ServiceNowOutageRetryScheduler {
                 fields.put("syncStatus", "SYNCED");
                 fields.remove("syncError");
                 fields.remove("nextSyncAttemptAt");
+                if (req.getStatus() == RequestStatus.SYNC_FAILED) {
+                    boolean autoApproved = CatalogWorkflowPolicy.isAutoApproved(req.getServiceName(), fields);
+                    req.setStatus(autoApproved ? RequestStatus.APPROVED : RequestStatus.PENDING_APPROVAL);
+                }
                 req.setFieldsJson(mapper.writeValueAsString(fields));
                 requests.save(req);
 

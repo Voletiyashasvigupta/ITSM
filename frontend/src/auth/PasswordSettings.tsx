@@ -18,20 +18,18 @@ import {
   TextField,
   Typography,
 } from '@mui/material'
-import {
-  AdminPanelSettingsRounded,
-  PersonOutlineRounded,
-  NotificationsNoneRounded,
-  SecurityRounded,
-  TuneRounded,
-  StorageRounded,
-  SaveRounded,
-  LockOutlined,
-  DownloadRounded,
-  RestartAltRounded,
-  ArrowForwardRounded,
-  CheckCircleOutlineRounded,
-} from '@mui/icons-material'
+import AdminPanelSettingsRounded from '@mui/icons-material/AdminPanelSettingsRounded'
+import PersonOutlineRounded from '@mui/icons-material/PersonOutlineRounded'
+import NotificationsNoneRounded from '@mui/icons-material/NotificationsNoneRounded'
+import SecurityRounded from '@mui/icons-material/SecurityRounded'
+import TuneRounded from '@mui/icons-material/TuneRounded'
+import StorageRounded from '@mui/icons-material/StorageRounded'
+import SaveRounded from '@mui/icons-material/SaveRounded'
+import LockOutlined from '@mui/icons-material/LockOutlined'
+import DownloadRounded from '@mui/icons-material/DownloadRounded'
+import RestartAltRounded from '@mui/icons-material/RestartAltRounded'
+import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
+import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded'
 import { useAuth } from './AuthContext'
 
 /**

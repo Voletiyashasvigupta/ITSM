@@ -3,10 +3,132 @@ export interface CatalogField {
   label: string
   type: 'text' | 'textarea' | 'select' | 'date' | 'checkbox' | 'reference' | 'number'
   required: boolean
+  readOnly?: boolean
   options?: string[]
   defaultValue?: string
   placeholder?: string
   helperText?: string
+  dependsOn?: { field: string; equals: string | boolean }
+}
+
+export interface RequestWorkflowMeta {
+  workflowName: 'Northstar - Service Catalog Request Fulfillment' | 'North-star: Asset Request Automation'
+  flowShortLabel: string
+  autoApproved: boolean
+  autoApprovalReason?: string
+  approverGroup: string
+  fulfillmentGroup: string
+  requiresManagerReviewGate: boolean
+  serviceNowCatItemId?: string
+}
+
+export const SERVICE_NOW_CAT_ITEM_IDS: Record<string, string> = {
+  'Asset Request': 'f9f7943e2f7c1b107528118a6fa4e3e8',
+  'Asset Purchase (Monitors & Peripherals)': '1d7e0b51186a1d001017ed13c02bccd6',
+  'Developer Workstation & Laptop': '774906834fbb4200086eeed18110c737',
+  'Developer Laptop (Mac)': '774906834fbb4200086eeed18110c737',
+  'Standard Laptop (Lenovo Carbon X1)': '04b7e94b4f7b4200086eeed18110c7fd',
+  'Standard Laptop': '04b7e94b4f7b4200086eeed18110c7fd',
+  'Development Laptop (PC - Dell XPS 13)': '3cecd2350a0a0a6a013a3a35a5e41c07',
+  'Development Laptop (PC)': '3cecd2350a0a0a6a013a3a35a5e41c07',
+  'New Employee Equipment Bundle': '8593cdaa2f74d7107528118a6fa4e3d4',
+  'MacBook Air Power Adapter': '393193e6edd7d100ee518397ffc384fc',
+  'Lenovo ThinkPad Power Adapter - 135W': '3e91b7ec901b2100772e740ccdbe25c7',
+  'Google Pixel Mobile Device': '07d8173e9756cd1021983d1e6253af1d',
+  'Telephone Extension (IP 560 Phone)': '3d18a2e20a0a0a6a011d8f65faee3481',
+  'Telephone Extension': '3d18a2e20a0a0a6a011d8f65faee3481',
+  'Cloud & Database Access Grant': '039c516237b1300054b6a3549dbe5dfc',
+  'VPN & Remote Access Gateway': '8b3ae7fedc1be1004ece5c08239e522b',
+  'Database Access (Production & Staging)': 'c0c5b2db4fbf4200086eeed18110c718',
+  'Role Delegation & Group Rights': '01205b180a0a0b3000b6efd641d24b75',
+  'Request Corporate Email Alias': '0317ba9d47120510f53d37d2846d43bb',
+  'Password & Credential Reset': '29a39e830a0a0b27007d1e200ad52253',
+  'Enterprise Software License': '8fd1ee7297c2019021983d1e6253af28',
+  'Standard Software Installation': '10d69689c611227600ffeba41c664824',
+  'Adobe Acrobat Pro License': '0e046da64fc3c2c0960f95bd0210c706',
+  'Cisco Jabber Softphone & Telephony': '03e7c02c471e0950f53d37d2846d433c',
+}
+
+const FLOW1_AUTO_APPROVE_ITEMS = new Set([
+  'macbook air power adapter',
+  'lenovo thinkpad power adapter - 135w',
+  'password reset',
+  'password & credential reset',
+  'install software',
+  'standard software installation',
+  'request email alias',
+  'request corporate email alias',
+])
+
+export function resolveRequestWorkflowMeta(
+  serviceName: string,
+  fields?: Record<string, any> | null,
+): RequestWorkflowMeta {
+  const clean = (serviceName || '').trim().toLowerCase()
+  const isAssetReq = clean === 'asset request'
+  const isAssetPurch = clean.startsWith('asset purchase') || clean === 'purchase an asset'
+  const estBudgetRaw = fields?.estimatedBudget ?? fields?.estimatedTotal
+  const estBudget = estBudgetRaw !== undefined && estBudgetRaw !== '' ? Number(estBudgetRaw) : NaN
+
+  let autoApproved = false
+  let autoApprovalReason: string | undefined
+  if (FLOW1_AUTO_APPROVE_ITEMS.has(clean)) {
+    autoApproved = true
+    autoApprovalReason = 'Auto-approved under Northstar Catalog Policy (Flow 1 step [06])'
+  } else if (isAssetPurch && Number.isFinite(estBudget) && estBudget < 1000) {
+    autoApproved = true
+    autoApprovalReason = 'Auto-approved under $1,000 USD asset purchase policy'
+  } else if (fields?.workflowAutoApproved === 'true' || fields?.serviceNowApproval === 'approved') {
+    if (isAssetReq && fields?.serviceNowApproval === 'approved') {
+      autoApproved = true
+      autoApprovalReason = 'Auto-approved by Asset Request Automation (valid department & alm_asset stock verified)'
+    }
+  }
+
+  let approverGroup = 'Northstar - Management & Administration'
+  if (clean.includes('database')) approverGroup = 'Database'
+  else if (clean.includes('vpn')) approverGroup = 'IT Securities'
+  else if (clean.includes('role delegation')) approverGroup = 'Identity & Access Admin'
+  else if (clean === 'access' || clean.includes('cloud')) approverGroup = 'Datacenter Engineering'
+
+  let fulfillmentGroup = 'Northstar - Service Desk'
+  if (
+    isAssetReq ||
+    isAssetPurch ||
+    clean.includes('laptop') ||
+    clean.includes('workstation') ||
+    clean.includes('power adapter') ||
+    clean.includes('pixel') ||
+    clean.includes('telephone') ||
+    clean.includes('equipment bundle') ||
+    clean.includes('headset')
+  ) {
+    fulfillmentGroup = 'Asset Support Team'
+  } else if (clean === 'access' || clean.includes('database') || clean.includes('cloud')) {
+    fulfillmentGroup = 'Database'
+  } else if (clean.includes('vpn') || clean.includes('role delegation')) {
+    fulfillmentGroup = 'IT Securities'
+  } else if (
+    clean.includes('install software') ||
+    clean.includes('software installation') ||
+    clean.includes('adobe') ||
+    clean.includes('cisco jabber') ||
+    clean.includes('email alias') ||
+    clean.includes('software')
+  ) {
+    fulfillmentGroup = 'Software'
+  }
+
+  return {
+    workflowName: isAssetReq ? 'North-star: Asset Request Automation' : 'Northstar - Service Catalog Request Fulfillment',
+    flowShortLabel: isAssetReq ? 'Flow 2: Asset Request Automation' : 'Flow 1: Service Catalog Fulfillment',
+    autoApproved,
+    autoApprovalReason,
+    approverGroup: fields?.workflowApproverGroup || approverGroup,
+    fulfillmentGroup: fields?.serviceNowAssignmentGroup || fields?.workflowFulfillmentGroup || fulfillmentGroup,
+    requiresManagerReviewGate: isAssetReq,
+    serviceNowCatItemId: SERVICE_NOW_CAT_ITEM_IDS[serviceName.trim()],
+  }
 }
 
 export interface CatalogServiceItem {
@@ -193,15 +315,121 @@ export const ALL_17_SERVICES: CatalogServiceItem[] = [
     ],
   },
   {
+    id: 'asset-request',
+    name: 'Asset Request',
+    category: 'Hardware & Workstation Equipment',
+    description: 'Automated enterprise hardware request with live alm_asset stock verification and manager review gate.',
+    longDescription:
+      'Evaluated automatically by North-star: Asset Request Automation. Verifies employee identity, department alignment, and real-time alm_asset inventory stock. Requests with verified stock & matching department auto-approve into the Manager Review Gate, followed by zero-touch asset allocation or procurement hold.',
+    eligibility: 'All active corporate employees with an assigned department and active reporting manager.',
+    sla: '1 - 3 Business Days (Zero-Touch when in stock)',
+    estimatedCost: 'Evaluated via Asset Stock & Manager Review',
+    iconType: 'laptop',
+    fields: [
+      {
+        name: 'employeeId',
+        label: 'Employee ID',
+        type: 'text',
+        required: true,
+        readOnly: true,
+        placeholder: 'Assigned automatically',
+        helperText: 'Fixed employee ID automatically assigned from your profile (sys_user)',
+      },
+      {
+        name: 'employeeName',
+        label: 'Employee Full Name',
+        type: 'text',
+        required: true,
+        readOnly: true,
+        placeholder: 'Assigned automatically',
+      },
+      {
+        name: 'department',
+        label: 'Department',
+        type: 'text',
+        required: true,
+        readOnly: true,
+        helperText: 'Automatically assigned based on your portal role and directory profile',
+      },
+      {
+        name: 'assetType',
+        label: 'Asset Type',
+        type: 'select',
+        required: true,
+        options: ['Laptop', 'Desktop', 'Monitor', 'Keyboard', 'Mouse', 'Headset'],
+        defaultValue: 'Laptop',
+      },
+      {
+        name: 'assetModel',
+        label: 'Asset Model',
+        type: 'text',
+        required: true,
+        placeholder: 'e.g. Standard Laptop, Apple MacBook Pro 16, Standard 24" Monitor',
+        helperText: 'Checked directly against alm_asset (install_status=6, substatus=available)',
+      },
+      {
+        name: 'quantity',
+        label: 'Quantity',
+        type: 'number',
+        required: true,
+        defaultValue: '1',
+      },
+      {
+        name: 'requiredDate',
+        label: 'Required By Date',
+        type: 'date',
+        required: true,
+        helperText: 'Must be today or a future date (YYYY-MM-DD)',
+      },
+      {
+        name: 'costCenter',
+        label: 'Cost Center',
+        type: 'text',
+        required: false,
+        placeholder: 'e.g. CC-402-ENG',
+      },
+      {
+        name: 'deliveryLocation',
+        label: 'Delivery Office / Desk Location',
+        type: 'text',
+        required: true,
+        placeholder: 'e.g. HQ Building 2, Floor 3, Desk 310',
+      },
+      {
+        name: 'isExpedited',
+        label: 'Request Expedited Fulfillment',
+        type: 'checkbox',
+        required: false,
+        defaultValue: 'false',
+        helperText: 'Check only for urgent replacement or onboarding deadline',
+      },
+      {
+        name: 'expeditedJustification',
+        label: 'Expedited Justification',
+        type: 'textarea',
+        required: true,
+        placeholder: 'Explain the urgency or blocked deliverable...',
+        dependsOn: { field: 'isExpedited', equals: true },
+      },
+      {
+        name: 'businessJustification',
+        label: 'Business Justification',
+        type: 'textarea',
+        required: true,
+        placeholder: 'Describe project, role, or hardware replacement reason...',
+      },
+    ],
+  },
+  {
     id: 'asset-purchase',
     name: 'Asset Purchase (Monitors & Peripherals)',
     category: 'Hardware & Workstation Equipment',
     description: 'Order supported monitors and peripherals from the live ServiceNow hardware catalog.',
     longDescription:
-      'Choose supported hardware catalog items, configure quantities, and submit a cart for the ServiceNow request workflow.',
+      'Choose supported hardware catalog items, configure quantities, and submit a cart for the ServiceNow request workflow. Purchases under $1,000 USD are auto-approved; $1,000+ routes to manager approval.',
     eligibility: 'All active employees needing peripheral upgrades or replacements.',
     sla: '2 - 4 Business Days',
-    estimatedCost: 'Manager Cost Center Approval',
+    estimatedCost: 'Auto-approved < $1,000 · Manager Approval >= $1,000',
     iconType: 'desktop',
     fields: [
       {
@@ -219,6 +447,42 @@ export const ALL_17_SERVICES: CatalogServiceItem[] = [
         required: true,
         options: ['1', '2'],
         defaultValue: '1',
+      },
+      {
+        name: 'requiredDate',
+        label: 'Needed By Date',
+        type: 'date',
+        required: true,
+        helperText: 'Expected delivery target date',
+      },
+      {
+        name: 'costCenter',
+        label: 'Cost Center',
+        type: 'text',
+        required: false,
+        placeholder: 'e.g. CC-105-OPS',
+      },
+      {
+        name: 'deliveryLocation',
+        label: 'Delivery Location',
+        type: 'text',
+        required: true,
+        placeholder: 'e.g. Tower A, Floor 3, Desk 14',
+      },
+      {
+        name: 'isExpedited',
+        label: 'Expedited Shipping Requested',
+        type: 'checkbox',
+        required: false,
+        defaultValue: 'false',
+      },
+      {
+        name: 'expeditedJustification',
+        label: 'Expedited Shipping Justification',
+        type: 'textarea',
+        required: true,
+        placeholder: 'Provide reason for expedited delivery...',
+        dependsOn: { field: 'isExpedited', equals: true },
       },
       {
         name: 'justification',

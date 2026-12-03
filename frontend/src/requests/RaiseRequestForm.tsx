@@ -33,7 +33,7 @@ import SyncRounded from '@mui/icons-material/SyncRounded'
 import AddShoppingCartRounded from '@mui/icons-material/AddShoppingCartRounded'
 import DeleteOutlineRounded from '@mui/icons-material/DeleteOutlineRounded'
 import type { PortalUser } from '../auth/AuthContext'
-import type { CatalogServiceItem } from './catalogData'
+import { resolveRequestWorkflowMeta, SERVICE_NOW_CAT_ITEM_IDS, type CatalogServiceItem } from './catalogData'
 
 export interface SubmissionResult {
   id: string
@@ -62,6 +62,59 @@ const SERVICE_NOW_ASSET_ITEMS: Record<string, string> = {
   'Wireless Keyboard and Mouse': '729166dc47d20950f53d37d2846d434a',
 }
 
+const DEPARTMENT_LABELS: Record<string, string> = {
+  IT: 'IT',
+  SOFTWARE_ENGINEERING: 'Software Engineering',
+  SALES: 'Sales',
+  ADMINISTRATION: 'Administration',
+  HUMAN_RESOURCES: 'Human Resources',
+  FINANCE: 'Finance',
+  FACILITIES: 'Facilities',
+  OPERATIONS: 'Operations',
+  CUSTOMER_SUPPORT: 'Customer Support',
+  LEGAL: 'Legal',
+  OTHER: 'IT',
+}
+
+const resolveDepartmentByRole = (user: PortalUser): string => {
+  if (user.department && DEPARTMENT_LABELS[user.department]) {
+    return DEPARTMENT_LABELS[user.department]
+  }
+  const roleUpper = (user.role || '').toUpperCase()
+  const allRoles = new Set([roleUpper, ...(user.roles || []).map((r) => r.toUpperCase())])
+  if (allRoles.has('MANAGER_ADMIN') || allRoles.has('ADMIN')) return 'Administration'
+  if (
+    allRoles.has('ASSET_MANAGER') ||
+    allRoles.has('ASSET_TECHNICIAN') ||
+    allRoles.has('ITSM_ANALYST') ||
+    allRoles.has('ITSM_MANAGER') ||
+    allRoles.has('CHANGE_MANAGER')
+  ) {
+    return 'IT'
+  }
+  if (allRoles.has('MANAGER')) return 'Operations'
+  return 'Software Engineering'
+}
+
+const ASSET_MODEL_SUGGESTIONS: Record<string, string[]> = {
+  Laptop: ['Standard Laptop', 'Apple MacBook Pro 16', 'Lenovo ThinkPad X1 Carbon'],
+  Desktop: ['Dell OptiPlex 7010', 'Apple Mac Studio'],
+  Monitor: ['Standard 24" Monitor', 'Standard 22" Monitor', 'Dell UltraSharp 27"'],
+  Keyboard: ['Wireless Keyboard and Mouse', 'Microsoft Wired Keyboard'],
+  Mouse: ['Wireless Keyboard and Mouse', 'Logitech Wireless Mouse'],
+  Headset: ['Plantronics Wideband Headset', 'Logitech USB Headset'],
+}
+
+const deriveAssetTypeFromCart = (productName: string): string => {
+  const lower = (productName || '').toLowerCase()
+  if (lower.includes('monitor')) return 'Monitor'
+  if (lower.includes('headset')) return 'Headset'
+  if (lower.includes('keyboard')) return 'Keyboard'
+  if (lower.includes('mouse')) return 'Mouse'
+  if (lower.includes('laptop')) return 'Laptop'
+  return 'Monitor'
+}
+
 export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   service,
   user,
@@ -71,6 +124,9 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   onSubmit,
 }) => {
   const isAssetPurchase = service.id === 'asset-purchase'
+  const isAssetRequest = service.id === 'asset-request'
+  const todayIso = new Date().toISOString().slice(0, 10)
+  const defaultFutureIso = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10)
   const products = service.fields.find((field) => field.name === 'assetCategory')?.options ?? []
   const [cart, setCart] = useState<Array<{ id: number; product: string; configuration: string; quantity: number; unitCost: string; serviceNowItemId: string }>>([])
   const [nextCartId, setNextCartId] = useState(1)
@@ -79,22 +135,39 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   // Step state: 'edit' | 'review'
   const [step, setStep] = useState<'edit' | 'review'>('edit')
 
-  // Initialize dynamic field answers with defaults
+  // Initialize dynamic field answers with user profile & role-assigned read-only attributes
+  const userDeptLabel = resolveDepartmentByRole(user)
+  const fixedEmployeeId = user.employeeId || 'EMP-10005'
+  const fixedEmployeeName = user.fullName || user.username
   const initialFields: Record<string, any> = {}
   service.fields.forEach((f) => {
     if (f.type === 'checkbox') {
       initialFields[f.name] = f.defaultValue === 'true' || f.defaultValue === '1'
+    } else if (f.name === 'employeeId') {
+      initialFields[f.name] = fixedEmployeeId
+    } else if (f.name === 'employeeName') {
+      initialFields[f.name] = fixedEmployeeName
+    } else if (f.name === 'department') {
+      initialFields[f.name] = userDeptLabel
+    } else if (f.name === 'requiredDate') {
+      initialFields[f.name] = defaultFutureIso
     } else {
       initialFields[f.name] = f.defaultValue || ''
     }
   })
 
   const hasDistinctManager = Boolean(user.managerId && user.managerId !== user.id)
+  const fallbackNamedApprover = approvers.find(
+    (candidate) => candidate.id !== user.id && Boolean(candidate.fullName && candidate.fullName.trim()),
+  )
   const eligibleApprover = hasDistinctManager
-    ? approvers.find((candidate) => candidate.id === user.managerId) ?? { id: user.managerId!, fullName: user.managerName || 'Assigned Personal Manager' }
-    : undefined
+    ? approvers.find((candidate) => candidate.id === user.managerId) ?? {
+        id: user.managerId!,
+        fullName: user.managerName || fallbackNamedApprover?.fullName || 'Assigned Personal Manager',
+      }
+    : fallbackNamedApprover
   const defaultApproverId = eligibleApprover?.id ?? 'ADMIN_TRIAGE'
-  const defaultApproverName = eligibleApprover?.fullName ?? 'Administrator Queue'
+  const defaultApproverName = eligibleApprover?.fullName || user.managerName || user.fullName || 'Manager Approver'
 
   const [fieldValues, setFieldValues] = useState<Record<string, any>>(initialFields)
   const [urgency, setUrgency] = useState<string>('3 - Moderate')
@@ -106,6 +179,7 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   const [successModalOpen, setSuccessModalOpen] = useState(false)
 
   const handleFieldChange = (name: string, value: any) => {
+    if (name === 'employeeId' || name === 'employeeName' || name === 'department') return
     setFieldValues((prev) => ({ ...prev, [name]: value }))
     if (errorMsg) setErrorMsg('')
   }
@@ -115,9 +189,10 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
     e.preventDefault()
     setErrorMsg('')
 
-    // Validate mandatory fields
+    // Validate mandatory fields (skipping inactive conditional fields)
     for (const f of service.fields) {
       if (isAssetPurchase && ['assetCategory', 'quantity'].includes(f.name)) continue
+      if (f.dependsOn && fieldValues[f.dependsOn.field] !== f.dependsOn.equals) continue
       if (f.required) {
         const val = fieldValues[f.name]
         if (val === undefined || val === null || (typeof val === 'string' && !val.trim())) {
@@ -125,6 +200,14 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
           return
         }
       }
+      if (f.type === 'date' && fieldValues[f.name] && String(fieldValues[f.name]) < todayIso && f.name === 'requiredDate') {
+        setErrorMsg(`"${f.label}" cannot be in the past.`)
+        return
+      }
+    }
+    if (isAssetRequest && (!fieldValues.quantity || Number(fieldValues.quantity) < 1)) {
+      setErrorMsg('Quantity must be at least 1.')
+      return
     }
     if (isAssetPurchase && cart.length === 0) {
       setErrorMsg('Add at least one product to your cart before continuing.')
@@ -148,26 +231,59 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
     setErrorMsg('')
     try {
       const chosenApprover = approvers.find((a) => a.id === selectedApproverId)
+      const workflowMeta = resolveRequestWorkflowMeta(service.name, {
+        ...fieldValues,
+        ...(isAssetPurchase ? { estimatedBudget: cartTotal.toFixed(2) } : {}),
+      })
+      const serializedVariables: Record<string, string> = {}
+      Object.entries(fieldValues).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v) !== '') {
+          serializedVariables[k] = String(v)
+        }
+      })
       const payload = {
         serviceName: service.name,
         category: service.category,
-        justification: specialInstructions || fieldValues['reason'] || fieldValues['justification'] || `Service request for ${service.name}`,
+        justification:
+          specialInstructions ||
+          fieldValues['businessJustification'] ||
+          fieldValues['reason'] ||
+          fieldValues['justification'] ||
+          `Service request for ${service.name}`,
         specialInstructions,
         urgency,
         approverId: selectedApproverId,
         approverName: chosenApprover?.fullName || user.managerName || 'Manager',
         deliveryLocation: fieldValues['deliveryLocation'] || fieldValues['deskLocation'] || fieldValues['shippingAddress'] || 'Corporate HQ Floor 2',
         variables: {
-          ...fieldValues,
+          ...serializedVariables,
           ...(isAssetPurchase ? {
             cartItems: JSON.stringify(cart),
             assetCategory: cart[0]?.product ?? '',
-            assetType: 'Peripherals & Accessories',
+            assetType: deriveAssetTypeFromCart(cart[0]?.product ?? ''),
             assetModel: cart.map((item) => `${item.product} — ${item.configuration} (x${item.quantity})`).join('; '),
             quantity: String(cart.reduce((sum, item) => sum + item.quantity, 0)),
             estimatedBudget: cartTotal.toFixed(2),
+            employeeId: user.employeeId || 'EMP-10005',
+            department: userDeptLabel,
+            cat_item: cart[0]?.serviceNowItemId || '',
           } : {}),
-          reason: fieldValues['reason'] || fieldValues['justification'] || specialInstructions || `Standard business request for ${service.name}`,
+          ...(isAssetRequest ? {
+            employee_id: serializedVariables.employeeId || user.employeeId || 'EMP-10005',
+            employee_name: serializedVariables.employeeName || user.fullName,
+            asset_type: serializedVariables.assetType || 'Laptop',
+            asset_model: serializedVariables.assetModel || '',
+            business_justification: serializedVariables.businessJustification || '',
+            required_date: serializedVariables.requiredDate || defaultFutureIso,
+            cat_item: SERVICE_NOW_CAT_ITEM_IDS['Asset Request'],
+          } : {}),
+          ...(workflowMeta.serviceNowCatItemId ? { cat_item: workflowMeta.serviceNowCatItemId } : {}),
+          reason:
+            fieldValues['businessJustification'] ||
+            fieldValues['reason'] ||
+            fieldValues['justification'] ||
+            specialInstructions ||
+            `Standard business request for ${service.name}`,
           urgency,
           approverId: selectedApproverId,
           approverName: chosenApprover?.fullName || user.managerName || 'Manager',
@@ -328,7 +444,10 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                       </Box>}
                     </Paper>
                   )}
-                  {service.fields.filter((field) => !isAssetPurchase || !['assetCategory', 'quantity'].includes(field.name)).map((field) => (
+                  {service.fields
+                    .filter((field) => (!isAssetPurchase || !['assetCategory', 'quantity'].includes(field.name))
+                      && (!field.dependsOn || fieldValues[field.dependsOn.field] === field.dependsOn.equals))
+                    .map((field) => (
                     <Box
                       key={field.name}
                       sx={{
@@ -400,23 +519,46 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                           label={`${field.label} ${field.required ? '*' : ''}`}
                           placeholder={field.placeholder}
                           helperText={field.helperText}
+                          slotProps={{ htmlInput: { min: 1, step: 1 } }}
                           value={fieldValues[field.name] || ''}
                           onChange={(e) => handleFieldChange(field.name, e.target.value)}
                         />
                       ) : (
-                        <TextField
-                          fullWidth
-                          size="small"
-                          type={field.type === 'date' ? 'date' : 'text'}
-                          label={`${field.label} ${field.required ? '*' : ''}`}
-                          placeholder={field.placeholder}
-                          helperText={field.helperText}
-                          value={fieldValues[field.name] || ''}
-                          onChange={(e) => handleFieldChange(field.name, e.target.value)}
-                          slotProps={{
-                            inputLabel: field.type === 'date' ? { shrink: true } : undefined,
-                          }}
-                        />
+                        <>
+                          <TextField
+                            fullWidth
+                            size="small"
+                            type={field.type === 'date' ? 'date' : 'text'}
+                            label={`${field.label} ${field.required ? '*' : ''}`}
+                            placeholder={field.placeholder}
+                            helperText={field.helperText}
+                            value={fieldValues[field.name] || ''}
+                            onChange={(e) => handleFieldChange(field.name, e.target.value)}
+                            sx={field.readOnly ? {
+                              '& .MuiInputBase-root': { bgcolor: '#f8fafc', color: '#334155', fontWeight: 600 },
+                            } : undefined}
+                            slotProps={{
+                              input: field.readOnly ? { readOnly: true } : undefined,
+                              inputLabel: field.type === 'date' ? { shrink: true } : undefined,
+                              htmlInput: field.type === 'date' && field.name === 'requiredDate' ? { min: todayIso } : undefined,
+                            }}
+                          />
+                          {isAssetRequest && field.name === 'assetModel' && (
+                            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', mt: 1 }}>
+                              {(ASSET_MODEL_SUGGESTIONS[fieldValues.assetType || 'Laptop'] || []).map((modelOpt) => (
+                                <Chip
+                                  key={modelOpt}
+                                  size="small"
+                                  label={modelOpt}
+                                  variant={fieldValues.assetModel === modelOpt ? 'filled' : 'outlined'}
+                                  color={fieldValues.assetModel === modelOpt ? 'primary' : 'default'}
+                                  onClick={() => handleFieldChange('assetModel', modelOpt)}
+                                  sx={{ fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
+                                />
+                              ))}
+                            </Box>
+                          )}
+                        </>
                       )}
                     </Box>
                   ))}
@@ -447,16 +589,16 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                   <TextField
                     fullWidth
                     size="small"
-                    label="Assigned Reporting Manager (Approver)"
+                    label="Assigned Approver"
                     value={defaultApproverName}
                     slotProps={{
                       input: {
                         readOnly: true,
                       },
                     }}
-                    helperText="Corporate policy: Automatically routed to your designated reporting manager"
+                    helperText="Read-only: Automatically assigned approver name for your request"
                     sx={{
-                      '& .MuiInputBase-root': { bgcolor: '#f8fafc' },
+                      '& .MuiInputBase-root': { bgcolor: '#f8fafc', fontWeight: 600 },
                       '& .MuiFormHelperText-root': { color: '#059669', fontWeight: 600 },
                     }}
                   />
@@ -539,14 +681,35 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                 </Box>
               </Paper>
 
-              <Paper elevation={0} sx={{ p: 2.5, borderRadius: 2.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0' }}>
-                <Typography sx={{ fontWeight: 700, fontSize: 13, color: '#475569', mb: 1, display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                  <InfoOutlined sx={{ fontSize: 16, color: '#0284c7' }} /> Submission Workflow
-                </Typography>
-                <Typography sx={{ fontSize: 12, color: '#64748b', lineHeight: 1.5 }}>
-                  Review your specifications on the next screen. Upon confirmation, your request is submitted, persisted in the database, assigned a unique request number, and synchronized with ServiceNow.
-                </Typography>
-              </Paper>
+              {(() => {
+                const liveMeta = resolveRequestWorkflowMeta(service.name, {
+                  ...fieldValues,
+                  ...(isAssetPurchase ? { estimatedBudget: cartTotal.toFixed(2) } : {}),
+                })
+                return (
+                  <Paper elevation={0} sx={{ p: 2.5, borderRadius: 2.5, bgcolor: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    <Typography sx={{ fontWeight: 800, fontSize: 13, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                      <InfoOutlined sx={{ fontSize: 16, color: '#0284c7' }} /> Live Workflow Routing
+                    </Typography>
+                    <Typography sx={{ fontSize: 12, color: '#334155' }}>
+                      <strong>Flow:</strong> {liveMeta.flowShortLabel}
+                    </Typography>
+                    <Typography sx={{ fontSize: 12, color: liveMeta.autoApproved ? '#059669' : '#b45309', fontWeight: 700 }}>
+                      {liveMeta.autoApproved
+                        ? `Policy Auto-Approved (${liveMeta.autoApprovalReason})`
+                        : liveMeta.requiresManagerReviewGate
+                        ? `Stock & Dept Check → Auto-Approve + Manager Review Gate, or Manual Approval (${defaultApproverName})`
+                        : `Approval: ${defaultApproverName} + ${liveMeta.approverGroup}`}
+                    </Typography>
+                    <Typography sx={{ fontSize: 12, color: '#475569' }}>
+                      <strong>Fulfillment Team:</strong> {liveMeta.fulfillmentGroup}
+                    </Typography>
+                    <Typography sx={{ fontSize: 11, color: '#64748b', lineHeight: 1.45, mt: 0.5 }}>
+                      Upon confirmation, your request enters the lifecycle tracker, persists in Northstar DB, and syncs to ServiceNow.
+                    </Typography>
+                  </Paper>
+                )
+              })()}
             </Box>
           </Box>
         </Box>
@@ -628,7 +791,10 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
               Configured Dynamic Variables
             </Typography>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
-              {service.fields.filter((field) => !isAssetPurchase || !['assetCategory', 'quantity'].includes(field.name)).map((field) => {
+              {service.fields
+                .filter((field) => (!isAssetPurchase || !['assetCategory', 'quantity'].includes(field.name))
+                  && (!field.dependsOn || fieldValues[field.dependsOn.field] === field.dependsOn.equals))
+                .map((field) => {
                 const val = fieldValues[field.name]
                 return (
                   <Box key={field.name} sx={{ p: 2, borderRadius: 2, bgcolor: '#ffffff', border: '1px solid #e2e8f0' }}>

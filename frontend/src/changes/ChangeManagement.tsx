@@ -28,26 +28,24 @@ import {
   TableHead,
   TableRow,
 } from '@mui/material'
-import {
-  PublishedWithChangesRounded,
-  AddRounded,
-  SearchRounded,
-  CloseRounded,
-  ArrowBackRounded,
-  ContentCopyRounded,
-  CheckRounded,
-  RefreshRounded,
-  ArrowForwardRounded,
-  CheckCircleOutlineRounded,
-  CancelOutlined,
-  ScheduleRounded,
-  PlayArrowRounded,
-  FactCheckRounded,
-  AssignmentTurnedInRounded,
-  HistoryRounded,
-  RateReviewRounded,
-  SecurityRounded,
-} from '@mui/icons-material'
+import PublishedWithChangesRounded from '@mui/icons-material/PublishedWithChangesRounded'
+import AddRounded from '@mui/icons-material/AddRounded'
+import SearchRounded from '@mui/icons-material/SearchRounded'
+import CloseRounded from '@mui/icons-material/CloseRounded'
+import ArrowBackRounded from '@mui/icons-material/ArrowBackRounded'
+import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
+import CheckRounded from '@mui/icons-material/CheckRounded'
+import RefreshRounded from '@mui/icons-material/RefreshRounded'
+import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
+import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded'
+import CancelOutlined from '@mui/icons-material/CancelOutlined'
+import ScheduleRounded from '@mui/icons-material/ScheduleRounded'
+import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
+import FactCheckRounded from '@mui/icons-material/FactCheckRounded'
+import AssignmentTurnedInRounded from '@mui/icons-material/AssignmentTurnedInRounded'
+import HistoryRounded from '@mui/icons-material/HistoryRounded'
+import RateReviewRounded from '@mui/icons-material/RateReviewRounded'
+import SecurityRounded from '@mui/icons-material/SecurityRounded'
 
 export interface ChangeRequestRecord {
   id: number
