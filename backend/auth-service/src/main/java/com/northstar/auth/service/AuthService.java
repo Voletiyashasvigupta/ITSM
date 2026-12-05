@@ -72,7 +72,8 @@ public class AuthService {
     }
 
     /**
-     * Registers a new employee account in an inactive state pending role assignment.
+     * Registers a new employee account with default {@link PortalRole#EMPLOYEE} access,
+     * synchronizes the user to ServiceNow, and persists the mapped ServiceNow {@code sys_id}.
      */
     @Transactional
     public RegistrationResponse register(RegisterInput input) {
@@ -89,9 +90,21 @@ public class AuthService {
         if (users.existsByUsernameIgnoreCase(username)) throw new ResponseStatusException(HttpStatus.CONFLICT, "An account with this username already exists");
         if (users.existsByEmployeeIdIgnoreCase(employeeId)) throw new ResponseStatusException(HttpStatus.CONFLICT, "An account with this employee ID already exists");
         try {
-            PortalUser user = users.save(new PortalUser(employeeId, username, fullName, email, passwords.encode(input.password()), null, false));
-            serviceNowSyncClient.syncUserAsync(user.getUsername(), user.getFullName(), user.getEmail(), "GENERAL", null);
-            return new RegistrationResponse(user.getId(), user.getEmployeeId(), user.getUsername(), user.getFullName(), user.getEmail(), "PENDING_ROLE_ASSIGNMENT", user.getCreatedAt());
+            PortalUser user = new PortalUser(employeeId, username, fullName, email, passwords.encode(input.password()), PortalRole.EMPLOYEE, true);
+            user.setOrgGroup(com.northstar.auth.entity.OrganizationalGroup.GENERAL);
+            user.setServicenowSyncStatus("PENDING");
+            user = users.save(user);
+            syncAndPersistServiceNowMapping(user, null);
+            return new RegistrationResponse(
+                    user.getId(),
+                    user.getEmployeeId(),
+                    user.getUsername(),
+                    user.getFullName(),
+                    user.getEmail(),
+                    "ACTIVE",
+                    user.getCreatedAt(),
+                    user.getServicenowSysId(),
+                    user.getServicenowSyncStatus());
         } catch (DataIntegrityViolationException race) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "An account with this email, username, or employee ID already exists");
         }
@@ -100,6 +113,7 @@ public class AuthService {
     /**
      * Authenticates an employee by corporate username, employee ID, or corporate email and password.
      */
+    @Transactional
     public TokenResponse login(LoginInput input) {
         String identifier = input.username().trim();
         PortalUser user = users.findByUsernameIgnoreCase(identifier)
@@ -113,15 +127,11 @@ public class AuthService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is disabled");
         }
 
-        // Live identity, groups, and roles retrieval from ServiceNow
-        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(resolveServiceNowIdentifier(user));
-        String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
-        List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
-                ? list.stream().map(Object::toString).toList()
-                : null;
-        List<String> snGroups = snIdentity.get("groups") instanceof List<?> gList
-                ? gList.stream().map(Object::toString).toList()
-                : List.of();
+        // Ensure ServiceNow mapping is present and fetch live ServiceNow roles/groups
+        Map<String, Object> snIdentity = resolveAndPersistIdentity(user);
+        String snSysId = extractSnSysId(user, snIdentity);
+        List<String> snRoles = extractStringList(snIdentity.get("roles"));
+        List<String> snGroups = extractStringList(snIdentity.get("groups"));
 
         return issueToken(user, null, snSysId, snRoles, snGroups);
     }
@@ -129,6 +139,7 @@ public class AuthService {
     /**
      * Issues an impersonation token allowing a manager/administrator to test the portal as another user.
      */
+    @Transactional
     public TokenResponse impersonate(UUID callerId, UUID targetId) {
         PortalUser administrator = findUser(callerId);
         PortalUser target = findUser(targetId);
@@ -142,14 +153,10 @@ public class AuthService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You are already signed in as this user");
         }
 
-        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(resolveServiceNowIdentifier(target));
-        String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
-        List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
-                ? list.stream().map(Object::toString).toList()
-                : null;
-        List<String> snGroups = snIdentity.get("groups") instanceof List<?> gList
-                ? gList.stream().map(Object::toString).toList()
-                : List.of();
+        Map<String, Object> snIdentity = resolveAndPersistIdentity(target);
+        String snSysId = extractSnSysId(target, snIdentity);
+        List<String> snRoles = extractStringList(snIdentity.get("roles"));
+        List<String> snGroups = extractStringList(snIdentity.get("groups"));
 
         return issueToken(target, administrator.getId(), snSysId, snRoles, snGroups);
     }
@@ -208,17 +215,13 @@ public class AuthService {
     /**
      * Retrieves the authenticated user profile for the current session.
      */
-    @Transactional(readOnly = true)
+    @Transactional
     public AuthenticatedUser currentUser(UUID id) {
         PortalUser user = findUser(id);
-        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(resolveServiceNowIdentifier(user));
-        String snSysId = snIdentity.get("sysId") != null ? String.valueOf(snIdentity.get("sysId")) : null;
-        List<String> snRoles = snIdentity.get("roles") instanceof List<?> list
-                ? list.stream().map(Object::toString).toList()
-                : List.of();
-        List<String> snGroups = snIdentity.get("groups") instanceof List<?> gList
-                ? gList.stream().map(Object::toString).toList()
-                : List.of();
+        Map<String, Object> snIdentity = resolveAndPersistIdentity(user);
+        String snSysId = extractSnSysId(user, snIdentity);
+        List<String> snRoles = extractStringList(snIdentity.get("roles"));
+        List<String> snGroups = extractStringList(snIdentity.get("groups"));
         return authenticated(user, snSysId, resolveEffectiveRoles(user, snRoles), snGroups);
     }
 
@@ -358,8 +361,7 @@ public class AuthService {
             }
             PortalUser saved = users.save(user);
             String mgrUsername = (saved.getManagerId() != null) ? users.findById(saved.getManagerId()).map(PortalUser::getUsername).orElse(null) : null;
-            String grp = saved.getOrgGroup() != null ? saved.getOrgGroup().name() : "GENERAL";
-            serviceNowSyncClient.syncUserAsync(saved.getUsername(), saved.getFullName(), saved.getEmail(), grp, mgrUsername);
+            syncAndPersistServiceNowMapping(saved, mgrUsername);
             return summary(saved);
         } catch (DataIntegrityViolationException race) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "An account with this email, username, or employee ID already exists");
@@ -377,7 +379,10 @@ public class AuthService {
         }
         user.setRole(assignment.role());
         user.setActive(true);
-        return summary(user);
+        PortalUser saved = users.save(user);
+        String mgrUsername = (saved.getManagerId() != null) ? users.findById(saved.getManagerId()).map(PortalUser::getUsername).orElse(null) : null;
+        syncAndPersistServiceNowMapping(saved, mgrUsername);
+        return summary(saved);
     }
 
     /**
@@ -414,8 +419,7 @@ public class AuthService {
         user.setActive(true);
         PortalUser saved = users.save(user);
         String mgrUsername = (saved.getManagerId() != null) ? users.findById(saved.getManagerId()).map(PortalUser::getUsername).orElse(null) : null;
-        String grp = saved.getOrgGroup() != null ? saved.getOrgGroup().name() : "GENERAL";
-        serviceNowSyncClient.syncUserAsync(saved.getUsername(), saved.getFullName(), saved.getEmail(), grp, mgrUsername);
+        syncAndPersistServiceNowMapping(saved, mgrUsername);
         return summary(saved);
     }
 
@@ -469,7 +473,87 @@ public class AuthService {
                 user.getManagerName(),
                 user.getOrgGroup(),
                 user.isActive(),
-                user.getCreatedAt());
+                user.getCreatedAt(),
+                user.getServicenowSysId(),
+                user.getServicenowSyncStatus());
+    }
+
+    /**
+     * Synchronizes a portal user with ServiceNow and persists the resulting sys_id and sync status in MySQL.
+     */
+    private void syncAndPersistServiceNowMapping(PortalUser user, String managerUsername) {
+        String grp = user.getOrgGroup() != null ? user.getOrgGroup().name() : "GENERAL";
+        String roleName = user.getRole() != null ? user.getRole().name() : "EMPLOYEE";
+        Map<String, Object> syncResp = serviceNowSyncClient.syncUser(
+                user.getUsername(),
+                user.getFullName(),
+                user.getEmail(),
+                user.getEmployeeId(),
+                roleName,
+                grp,
+                managerUsername);
+        if (syncResp != null && syncResp.get("userSysId") != null && !String.valueOf(syncResp.get("userSysId")).isBlank()) {
+            user.setServicenowSysId(String.valueOf(syncResp.get("userSysId")));
+            user.setServicenowSyncStatus("SYNCED");
+            user.setServicenowSyncError(null);
+            users.save(user);
+        } else {
+            String err = syncResp != null && syncResp.get("error") != null
+                    ? String.valueOf(syncResp.get("error"))
+                    : (syncResp != null && syncResp.get("userCreationError") != null
+                            ? String.valueOf(syncResp.get("userCreationError"))
+                            : "ServiceNow user sync did not return sys_id");
+            user.setServicenowSyncStatus("FAILED");
+            user.setServicenowSyncError(err);
+            users.save(user);
+        }
+    }
+
+    /**
+     * Resolves ServiceNow identity for an existing user, backfilling/creating the ServiceNow mapping if absent.
+     */
+    private static final String SERVICENOW_SYSTEM_ADMIN_SYS_ID = "6816f79cc0a8016401c5a33be04be441";
+
+    private Map<String, Object> resolveAndPersistIdentity(PortalUser user) {
+        boolean staleSystemAdminMapping = SERVICENOW_SYSTEM_ADMIN_SYS_ID.equalsIgnoreCase(user.getServicenowSysId())
+                && !"admin".equalsIgnoreCase(user.getUsername());
+        String lookupId = (!staleSystemAdminMapping && user.getServicenowSysId() != null && !user.getServicenowSysId().isBlank())
+                ? user.getServicenowSysId()
+                : resolveServiceNowIdentifier(user);
+        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(lookupId);
+        if ((snIdentity == null || snIdentity.get("sysId") == null) && user.getServicenowSysId() == null) {
+            String mgrUsername = (user.getManagerId() != null)
+                    ? users.findById(user.getManagerId()).map(PortalUser::getUsername).orElse(null)
+                    : null;
+            syncAndPersistServiceNowMapping(user, mgrUsername);
+            if (user.getServicenowSysId() != null) {
+                snIdentity = serviceNowSyncClient.getUserIdentity(user.getServicenowSysId());
+            }
+        } else if (snIdentity != null && snIdentity.get("sysId") != null) {
+            String resolved = String.valueOf(snIdentity.get("sysId")).trim();
+            if (!resolved.isBlank() && !resolved.equals(user.getServicenowSysId())) {
+                user.setServicenowSysId(resolved);
+                user.setServicenowSyncStatus("SYNCED");
+                user.setServicenowSyncError(null);
+                users.save(user);
+            }
+        }
+        return snIdentity != null ? snIdentity : Map.of();
+    }
+
+    private static String extractSnSysId(PortalUser user, Map<String, Object> snIdentity) {
+        if (snIdentity != null && snIdentity.get("sysId") != null) {
+            String val = String.valueOf(snIdentity.get("sysId")).trim();
+            if (!val.isBlank()) return val;
+        }
+        return user.getServicenowSysId();
+    }
+
+    private static List<String> extractStringList(Object raw) {
+        if (raw instanceof List<?> list) {
+            return list.stream().map(Object::toString).toList();
+        }
+        return List.of();
     }
 
     private static AuthenticatedUser authenticated(PortalUser user) {
@@ -531,10 +615,6 @@ public class AuthService {
     }
 
     private static String resolveServiceNowIdentifier(PortalUser user) {
-        if ("EMP-00001".equalsIgnoreCase(user.getEmployeeId())
-                || "admin@northstar.local".equalsIgnoreCase(user.getEmail())) {
-            return "admin";
-        }
         return user.getUsername();
     }
 

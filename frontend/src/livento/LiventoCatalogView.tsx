@@ -12,6 +12,7 @@ import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
 import StarRounded from '@mui/icons-material/StarRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import { Dialog, DialogContent, DialogTitle, CircularProgress } from '@mui/material'
+import { useAuth } from '../auth/AuthContext'
 
 export interface CatalogItem {
   id?: string
@@ -32,19 +33,23 @@ export const LiventoCatalogView: React.FC<LiventoCatalogViewProps> = ({
   onSelectService,
   onSubmitRequest,
 }) => {
+  const { user } = useAuth()
+  const isManagerAdmin = user?.role === 'MANAGER_ADMIN'
   const [filter, setFilter] = useState('All')
   const [search, setSearch] = useState('')
   const [openModal, setOpenModal] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
-  const [_selectedService, setSelectedService] = useState<CatalogItem | null>(null)
+  const [selectedService, setSelectedService] = useState<CatalogItem | null>(null)
+
+  const defaultRequesterLabel = user ? `${user.fullName} (@${user.username})` : ''
 
   // Form state
   const [form, setForm] = useState({
     service_name: '',
     short_description: '',
     justification: '',
-    requested_for: 'System Administrator',
+    requested_for: defaultRequesterLabel,
     urgency: '3 - Low',
     department: 'Engineering',
     delivery_location: 'San Francisco HQ - Tech Hub Floor 4',
@@ -150,7 +155,7 @@ export const LiventoCatalogView: React.FC<LiventoCatalogViewProps> = ({
       service_name: service.name,
       short_description: `Order: ${service.name}`,
       justification: `Standard business hardware & access provisioning for ${service.name}`,
-      requested_for: 'System Administrator',
+      requested_for: defaultRequesterLabel,
       urgency: '3 - Low',
       department: 'Engineering',
       delivery_location: 'San Francisco HQ - Tech Hub Floor 4',
@@ -170,15 +175,21 @@ export const LiventoCatalogView: React.FC<LiventoCatalogViewProps> = ({
     setErrorMsg('')
     try {
       if (onSubmitRequest) {
-        await onSubmitRequest({
-          short_description: `${form.service_name} - ${form.requested_for}`,
+        const reqPayload: Record<string, any> = {
+          short_description: form.service_name,
           description: `${form.justification}\n\nDelivery Location: ${form.delivery_location}\nSpecial Instructions: ${form.special_instructions}`,
           special_instructions: form.special_instructions,
           delivery_address: form.delivery_location,
           urgency: form.urgency.slice(0, 1),
-          requested_for: form.requested_for,
           correlation_id: 'REQ-' + Date.now(),
-        })
+        }
+        if (selectedService?.id && /^[0-9a-fA-F]{32}$/.test(selectedService.id)) {
+          reqPayload.cat_item = selectedService.id
+        }
+        if (isManagerAdmin && form.requested_for && form.requested_for !== defaultRequesterLabel) {
+          reqPayload.requested_for = form.requested_for
+        }
+        await onSubmitRequest(reqPayload)
       }
       setOpenModal(false)
     } catch (err: any) {
@@ -512,9 +523,18 @@ export const LiventoCatalogView: React.FC<LiventoCatalogViewProps> = ({
                 </label>
                 <input
                   type="text"
+                  disabled={!isManagerAdmin}
                   value={form.requested_for}
                   onChange={(e) => setForm({ ...form, requested_for: e.target.value })}
-                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem' }}
+                  style={{
+                    width: '100%',
+                    padding: '0.55rem 0.85rem',
+                    borderRadius: '12px',
+                    border: `1px solid ${isManagerAdmin ? '#cbd5e1' : '#e2e8f0'}`,
+                    background: isManagerAdmin ? '#ffffff' : '#f8fafc',
+                    color: isManagerAdmin ? '#0f172a' : '#475569',
+                    fontSize: '0.85rem',
+                  }}
                 />
               </div>
 

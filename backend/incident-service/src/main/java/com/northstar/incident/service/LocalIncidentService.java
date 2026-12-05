@@ -166,7 +166,7 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
         String urgency = (input.urgency() != null && !input.urgency().isBlank()) ? input.urgency().trim() : "3 - Low";
         String priority = calculatePriority(impact, urgency, input.priority());
 
-        String caller = (input.caller() != null && !input.caller().isBlank()) ? input.caller().trim() : actor;
+        String caller = actor;
         String shortDesc = input.effectiveShortDescription();
         String desc = (input.description() != null) ? input.description().trim() : "";
         String correlationId = UUID.randomUUID().toString();

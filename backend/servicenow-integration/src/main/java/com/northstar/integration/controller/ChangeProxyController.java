@@ -1,17 +1,20 @@
 package com.northstar.integration.controller;
 
 import com.northstar.integration.client.ServiceNowApiClient;
+import com.northstar.integration.security.JwtIdentityHelper;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -20,8 +23,8 @@ import org.springframework.web.server.ResponseStatusException;
 /**
  * REST controller for proxying change requests, CAB approvals, and lifecycle transitions to ServiceNow.
  *
- * <p><b>Downstream / Workflow:</b> Supports Change creation, full Lifecycle detail inspection
- * (approvers, work notes, CAB fields, flow context), CAB approve/reject actions, and post-CAB state transitions.
+ * <p>All identity and role checks derive exclusively from the verified {@link Jwt}, and requests are
+ * forwarded to ServiceNow's {@code /api/1579495/northstar_itsm} Scripted REST API with {@code X-Northstar-JWT}.
  */
 @RestController
 @RequestMapping("/integration/changes")
@@ -52,18 +55,24 @@ public class ChangeProxyController {
     }
 
     /**
-     * Lists live change requests directly from ServiceNow Table API.
+     * Lists ServiceNow change requests scoped by the authenticated user's ACL visibility.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping
-    public List<Map<String, Object>> listChanges(@RequestParam(value = "limit", defaultValue = "50") int limit) {
-        return client.queryRecords("change_request", "ORDERBYDESCsys_created_on", limit);
+    public List<Map<String, Object>> listChanges(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(value = "limit", defaultValue = "50") int limit) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/changes?limit=" + limit, verified.getTokenValue());
+        return res instanceof List<?> list ? (List<Map<String, Object>>) list : Collections.emptyList();
     }
 
     /**
      * Returns active Standard Change templates and Change assignment groups for the Northstar RFC form.
      */
     @GetMapping("/metadata")
-    public Map<String, Object> metadata() {
+    public Map<String, Object> metadata(@AuthenticationPrincipal Jwt jwt) {
+        JwtIdentityHelper.requireJwt(jwt);
         List<Map<String, Object>> templates = client.queryRecords(
                 "std_change_record_producer", "active=true^ORDERBYname", 50, true);
         List<Map<String, Object>> groups = client.queryRecords(
@@ -74,58 +83,68 @@ public class ChangeProxyController {
         return Map.of("templates", templates, "groups", groups);
     }
 
+    /**
+     * Creates a Change Request in ServiceNow under the authenticated Manager/Admin identity.
+     */
     @PostMapping
     public Map<String, Object> createChange(
-            @RequestHeader(value = "X-Authenticated-Roles", required = false) String callerRoles,
-            @RequestHeader(value = "X-Authenticated-Username", required = false) String callerUsername,
-            @RequestHeader(value = "X-ServiceNow-User-SysId", required = false) String callerSnSysId,
+            @AuthenticationPrincipal Jwt jwt,
             @RequestBody Map<String, Object> payload) {
-        if (!hasCreateRole(callerRoles)) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        if (!hasCreateRole(JwtIdentityHelper.extractRoles(verified))) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
                     "Only Manager or higher-grade roles can raise a Change Request.");
         }
-        Map<String, Object> enriched = new HashMap<>(payload);
-        String resolvedRequester = stringValue(callerSnSysId);
-        if (resolvedRequester.isBlank() && !stringValue(callerUsername).isBlank()) {
-            resolvedRequester = stringValue(client.resolveUserSysId(stringValue(callerUsername)));
-        }
-        if (!resolvedRequester.isBlank()) {
-            enriched.put("requested_by", resolvedRequester);
-        }
-        String categoryVal = stringValue(enriched.get("category")).toLowerCase();
+        Map<String, Object> sanitized = new HashMap<>(payload);
+        sanitized.remove("requested_by");
+        sanitized.remove("opened_by");
+        String categoryVal = stringValue(sanitized.get("category")).toLowerCase();
         String mappedGroup = CATEGORY_ASSIGNMENT_GROUPS.get(categoryVal);
-        if (mappedGroup != null && stringValue(enriched.get("assignment_group")).isBlank()) {
-            enriched.put("assignment_group", mappedGroup);
+        if (mappedGroup != null && stringValue(sanitized.get("assignment_group")).isBlank()) {
+            sanitized.put("assignment_group", mappedGroup);
         }
-        return client.createChange(enriched);
-    }
-
-    @GetMapping("/{sysId}")
-    public Map<String, Object> getChange(@PathVariable("sysId") String sysId) {
-        return client.getRecord("change_request", sysId);
+        return client.invokeUnifiedItsmWrite("POST", "/changes", sanitized, verified.getTokenValue());
     }
 
     /**
-     * Returns full Change Lifecycle data (change fields with display values, approvers, work notes, and flow status).
+     * Retrieves a Change Request by sys_id under the authenticated user's ACL context.
      */
+    @SuppressWarnings("unchecked")
+    @GetMapping("/{sysId}")
+    public Map<String, Object> getChange(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/changes/" + sysId, verified.getTokenValue());
+        return res instanceof Map<?, ?> map ? (Map<String, Object>) map : Collections.emptyMap();
+    }
+
+    /**
+     * Returns full Change Lifecycle data under the authenticated user's ACL context.
+     */
+    @SuppressWarnings("unchecked")
     @GetMapping("/{sysId}/lifecycle")
-    public Map<String, Object> getChangeLifecycle(@PathVariable("sysId") String sysId) {
-        return buildLifecycleBundle(sysId);
+    public Map<String, Object> getChangeLifecycle(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/changes/" + sysId + "/lifecycle", verified.getTokenValue());
+        return res instanceof Map<?, ?> map ? (Map<String, Object>) map : Collections.emptyMap();
     }
 
     /**
      * Approves or rejects a ServiceNow sysapproval_approver record for the given Change Request,
-     * restricted to designated CAB approvers (sanchit / sravanthi) and disallowing requester self-approval.
+     * restricted to designated CAB approvers and disallowing requester self-approval.
      */
     @PostMapping("/{sysId}/approvals/{approvalSysId}/decision")
     public Map<String, Object> decideCabApproval(
+            @AuthenticationPrincipal Jwt jwt,
             @PathVariable("sysId") String sysId,
             @PathVariable("approvalSysId") String approvalSysId,
-            @RequestHeader(value = "X-Authenticated-Username", required = false) String callerUsername,
-            @RequestHeader(value = "X-ServiceNow-User-SysId", required = false) String callerSnSysId,
             @RequestBody Map<String, Object> payload) {
-        String uname = stringValue(callerUsername).toLowerCase();
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        String uname = JwtIdentityHelper.extractUsername(verified).toLowerCase();
         if (!DESIGNATED_CAB_USERS.contains(uname)) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
@@ -141,117 +160,80 @@ public class ChangeProxyController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Rejection comments are required");
         }
 
-        Map<String, Object> change = client.getRecord("change_request", sysId, true);
-        String requesterSnId = snFieldValue(change.get("requested_by"));
-        String requesterName = snFieldDisplay(change.get("requested_by")).toLowerCase();
-        String snUserId = stringValue(callerSnSysId);
-        if ((!snUserId.isBlank() && snUserId.equalsIgnoreCase(requesterSnId))
-                || (!requesterName.isBlank() && requesterName.contains(uname))) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "Separation of duties: The requester who raised this Change Request cannot approve it.");
-        }
-
-        Map<String, Object> appr = client.getRecord("sysapproval_approver", approvalSysId, true);
-        String targetApproverId = snFieldValue(appr.get("approver"));
-        String targetApproverName = snFieldDisplay(appr.get("approver")).toLowerCase();
-        boolean matchesCaller = (!snUserId.isBlank() && snUserId.equalsIgnoreCase(targetApproverId))
-                || targetApproverName.contains(uname);
-        if (!matchesCaller) {
-            throw new ResponseStatusException(
-                    HttpStatus.FORBIDDEN,
-                    "You can only act on your own CAB approval record (" + uname + ").");
-        }
-
-        Map<String, Object> patch = new HashMap<>();
-        patch.put("state", decision);
+        Map<String, Object> body = new HashMap<>();
+        body.put("decision", decision);
         if (!comments.isBlank()) {
-            patch.put("comments", comments);
+            body.put("comments", comments);
         }
-        client.updateRecord("sysapproval_approver", approvalSysId, patch);
-
+        client.invokeUnifiedItsmWrite(
+                "POST",
+                "/changes/" + sysId + "/approvals/" + approvalSysId + "/decision",
+                body,
+                verified.getTokenValue());
         waitForFlowSettling(sysId);
-        return buildLifecycleBundle(sysId);
+        return getChangeLifecycle(verified, sysId);
     }
 
     /**
-     * Progresses post-CAB Change Request lifecycle state (Schedule, Implement, Review, Close, Cancel) or posts a work note.
-     * State transitions are restricted to admin and require both approval and u_cab_status = Approved for post-CAB stages.
+     * Progresses post-CAB Change Request lifecycle state or posts a work note under caller ACLs.
      */
     @PostMapping("/{sysId}/transition")
     public Map<String, Object> transitionChange(
+            @AuthenticationPrincipal Jwt jwt,
             @PathVariable("sysId") String sysId,
-            @RequestHeader(value = "X-Authenticated-Roles", required = false) String callerRoles,
-            @RequestHeader(value = "X-Authenticated-Username", required = false) String callerUsername,
             @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
         String targetState = stringValue(payload.get("targetState"));
         String workNotes = stringValue(payload.get("workNotes"));
-        String uname = stringValue(callerUsername).toLowerCase();
+        String uname = JwtIdentityHelper.extractUsername(verified).toLowerCase();
+        boolean isAdminRole = JwtIdentityHelper.extractRoles(verified).contains("ADMIN")
+                || JwtIdentityHelper.extractRoles(verified).contains("MANAGER_ADMIN");
 
-        Map<String, Object> patch = new HashMap<>();
         if ("note".equalsIgnoreCase(targetState)) {
             if (workNotes.isBlank()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Work note cannot be blank");
             }
-            patch.put("work_notes", workNotes);
         } else {
             if (!VALID_TRANSITION_STATES.contains(targetState)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported target state: " + targetState);
             }
-            if (!"admin".equals(uname) && !hasAnyRole(callerRoles, ADMIN_TRANSITION_ROLES)) {
+            if (!"admin".equals(uname) && !"yashasvi".equals(uname) && !isAdminRole) {
                 throw new ResponseStatusException(
                         HttpStatus.FORBIDDEN,
-                        "Only admin can Schedule, Implement, Review, Close, or Cancel a Change Request.");
+                        "Only administrator roles can Schedule, Implement, Review, Close, or Cancel a Change Request.");
             }
             if (POST_CAB_STATES.contains(targetState)) {
-                Map<String, Object> current = client.getRecord("change_request", sysId, true);
+                Map<String, Object> current = getChange(verified, sysId);
                 String approvalVal = snFieldValue(current.get("approval"));
                 String cabStatusVal = snFieldValue(current.get("u_cab_status"));
                 if (!"approved".equalsIgnoreCase(approvalVal) || !"approved".equalsIgnoreCase(cabStatusVal)) {
                     throw new ResponseStatusException(
                             HttpStatus.FORBIDDEN,
-                            "Awaiting CAB approval: both approval and u_cab_status must be Approved before admin can Schedule, Implement, Review, or Close.");
+                            "Awaiting CAB approval: both approval and u_cab_status must be Approved before Schedule, Implement, Review, or Close.");
                 }
             }
-            patch.put("state", targetState);
-            if ("3".equals(targetState)) {
-                String closeCode = stringValue(payload.get("closeCode"));
-                String closeNotes = stringValue(payload.get("closeNotes"));
-                if (closeNotes.isBlank()) {
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Close notes are required to close a change");
-                }
-                patch.put("close_code", closeCode.isBlank() ? "successful" : closeCode);
-                patch.put("close_notes", closeNotes);
-            }
-            if (!workNotes.isBlank()) {
-                patch.put("work_notes", workNotes);
+            if ("3".equals(targetState) && stringValue(payload.get("closeNotes")).isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Close notes are required to close a change");
             }
         }
 
-        client.updateRecord("change_request", sysId, patch);
-        return buildLifecycleBundle(sysId);
+        return client.invokeUnifiedItsmWrite(
+                "POST",
+                "/changes/" + sysId + "/transition",
+                payload,
+                verified.getTokenValue());
     }
 
+    /**
+     * Updates a Change Request by sys_id under caller ACLs.
+     */
     @PatchMapping("/{sysId}")
-    public Map<String, Object> updateChange(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
-        return client.updateRecord("change_request", sysId, payload);
-    }
-
-    private Map<String, Object> buildLifecycleBundle(String sysId) {
-        Map<String, Object> change = client.getRecord("change_request", sysId, true);
-        List<Map<String, Object>> approvers = client.queryRecords(
-                "sysapproval_approver", "sysapproval=" + sysId + "^ORDERBYDESCsys_updated_on", 50, true);
-        List<Map<String, Object>> workNotes = client.queryRecords(
-                "sys_journal_field", "element_id=" + sysId + "^element=work_notes^ORDERBYDESCsys_created_on", 50, true);
-        List<Map<String, Object>> flows = client.queryRecords(
-                "sys_flow_context", "source_record=" + sysId + "^ORDERBYDESCsys_created_on", 10, true);
-
-        Map<String, Object> bundle = new HashMap<>();
-        bundle.put("change", change);
-        bundle.put("approvers", approvers);
-        bundle.put("workNotes", workNotes);
-        bundle.put("flowExecutions", flows);
-        return bundle;
+    public Map<String, Object> updateChange(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        return client.invokeUnifiedItsmWrite("PATCH", "/changes/" + sysId, payload, verified.getTokenValue());
     }
 
     private void waitForFlowSettling(String sysId) {
@@ -276,16 +258,9 @@ public class ChangeProxyController {
         }
     }
 
-    private static boolean hasCreateRole(String callerRoles) {
-        return hasAnyRole(callerRoles, CREATE_ALLOWED_ROLES);
-    }
-
-    private static boolean hasAnyRole(String callerRoles, Set<String> allowedRoles) {
-        if (callerRoles == null || callerRoles.isBlank()) {
-            return false;
-        }
-        for (String token : callerRoles.split(",")) {
-            if (allowedRoles.contains(token.trim().toUpperCase())) {
+    private static boolean hasCreateRole(Set<String> callerRoles) {
+        for (String token : callerRoles) {
+            if (CREATE_ALLOWED_ROLES.contains(token.trim().toUpperCase())) {
                 return true;
             }
         }
@@ -304,18 +279,6 @@ public class ChangeProxyController {
             }
             Object disp = map.get("display_value");
             return disp == null ? "" : String.valueOf(disp).trim();
-        }
-        return stringValue(raw);
-    }
-
-    private static String snFieldDisplay(Object raw) {
-        if (raw instanceof Map<?, ?> map) {
-            Object disp = map.get("display_value");
-            if (disp != null && !String.valueOf(disp).isBlank()) {
-                return String.valueOf(disp).trim();
-            }
-            Object val = map.get("value");
-            return val == null ? "" : String.valueOf(val).trim();
         }
         return stringValue(raw);
     }

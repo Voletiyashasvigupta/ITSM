@@ -70,7 +70,27 @@ public final class AuthModels {
             String managerName,
             OrganizationalGroup orgGroup,
             boolean active,
-            Instant createdAt) {}
+            Instant createdAt,
+            String servicenowSysId,
+            String servicenowSyncStatus) {
+
+        /** Backward-compatible constructor without ServiceNow mapping metadata. */
+        public UserSummary(
+                UUID id,
+                String employeeId,
+                String username,
+                String fullName,
+                String email,
+                PortalRole role,
+                EmployeeDepartment department,
+                UUID managerId,
+                String managerName,
+                OrganizationalGroup orgGroup,
+                boolean active,
+                Instant createdAt) {
+            this(id, employeeId, username, fullName, email, role, department, managerId, managerName, orgGroup, active, createdAt, null, null);
+        }
+    }
 
     /** Authenticated user identity and permission descriptor embedded in tokens and profile checks. */
     public record AuthenticatedUser(
@@ -134,5 +154,20 @@ public final class AuthModels {
     public record TokenResponse(String accessToken, String tokenType, long expiresInSeconds, AuthenticatedUser user) {}
 
     /** Response payload acknowledging registration submission. */
-    public record RegistrationResponse(UUID id, String employeeId, String username, String fullName, String email, String status, Instant createdAt) {}
+    public record RegistrationResponse(
+            UUID id,
+            String employeeId,
+            String username,
+            String fullName,
+            String email,
+            String status,
+            Instant createdAt,
+            String servicenowSysId,
+            String servicenowSyncStatus) {
+
+        /** Backward-compatible constructor without ServiceNow mapping metadata. */
+        public RegistrationResponse(UUID id, String employeeId, String username, String fullName, String email, String status, Instant createdAt) {
+            this(id, employeeId, username, fullName, email, status, createdAt, null, null);
+        }
+    }
 }

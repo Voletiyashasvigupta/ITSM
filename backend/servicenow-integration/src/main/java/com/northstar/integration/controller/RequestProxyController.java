@@ -1,12 +1,16 @@
 package com.northstar.integration.controller;
 
 import com.northstar.integration.client.ServiceNowApiClient;
+import com.northstar.integration.security.JwtIdentityHelper;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.HashMap;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -14,10 +18,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * REST controller for proxying service catalog request creations and lookups to external ServiceNow.
- *
- * <p><b>Downstream / Workflow:</b> Called on {@code POST /integration/requests}. Returns created ServiceNow
- * REQ and RITM ticket metadata (including number and sys_id).
+ * REST controller for proxying service catalog request creations and lookups to ServiceNow
+ * with JWT-verified user ownership and ACL enforcement.
  */
 @RestController
 @RequestMapping("/integration/requests")
@@ -29,86 +31,58 @@ public class RequestProxyController {
     }
 
     /**
-     * Lists live service catalog requested items directly from ServiceNow Table API.
+     * Lists service catalog requested items scoped by the authenticated user's ServiceNow ACLs.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping
-    public List<Map<String, Object>> listRequests(@RequestParam(value = "limit", defaultValue = "50") int limit) {
-        return client.queryRecords("sc_req_item", "ORDERBYDESCsys_created_on", limit);
+    public List<Map<String, Object>> listRequests(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(value = "limit", defaultValue = "50") int limit) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/requests?limit=" + limit, verified.getTokenValue());
+        return res instanceof List<?> list ? (List<Map<String, Object>>) list : Collections.emptyList();
     }
 
+    /**
+     * Submits a service catalog request in ServiceNow under the authenticated user's identity
+     * so {@code requested_for}, {@code opened_by}, and {@code sys_created_by} reflect the true requester.
+     */
     @PostMapping
-    public Map<String, Object> createRequest(@RequestBody Map<String, Object> payload) {
-        return client.createRequest(payload);
+    public Map<String, Object> createRequest(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Map<String, Object> sanitized = new HashMap<>(payload);
+        // Only Manager/Admin or internal service retries can submit on behalf of another user.
+        if (!JwtIdentityHelper.isManagerOrAdmin(verified) && !JwtIdentityHelper.isInternalService(verified)) {
+            sanitized.remove("requested_for");
+            sanitized.remove("opened_by");
+        }
+        return client.invokeUnifiedItsmWrite("POST", "/requests", sanitized, verified.getTokenValue());
     }
 
+    /**
+     * Retrieves a service catalog request or RITM by sys_id under the caller's ACL context.
+     */
+    @SuppressWarnings("unchecked")
     @GetMapping("/{sysId}")
-    public Map<String, Object> getRequest(@PathVariable("sysId") String sysId) {
-        Map<String, Object> record = null;
-        try {
-            record = client.getRecord("sc_req_item", sysId);
-        } catch (Exception ex) {
-            record = client.getRecord("sc_request", sysId);
-        }
-        if (record != null) {
-            // If this is an sc_req_item, verify if its parent sc_request was approved
-            Object reqRef = record.get("request");
-            String parentReqSysId = null;
-            if (reqRef instanceof Map<?, ?> m && m.get("value") != null) {
-                parentReqSysId = String.valueOf(m.get("value"));
-            } else if (reqRef instanceof String s && !s.isBlank()) {
-                parentReqSysId = s;
-            }
-            if (parentReqSysId != null && !"approved".equalsIgnoreCase(String.valueOf(record.get("approval")))) {
-                try {
-                    Map<String, Object> parentReq = client.getRecord("sc_request", parentReqSysId);
-                    if (parentReq != null && "approved".equalsIgnoreCase(String.valueOf(parentReq.get("approval")))) {
-                        record.put("approval", "approved");
-                    }
-                } catch (Exception ignored) {}
-            }
-
-            // Close the catalog item automatically only after its actual fulfillment work is done.
-            // A zero-task result is not treated as completion, so an empty flow cannot close a RITM.
-            String itemState = referenceValue(record.get("state"));
-            String itemSysId = record.get("sys_id") != null ? String.valueOf(record.get("sys_id")) : sysId;
-            if (!"3".equals(itemState) && !"closed_complete".equalsIgnoreCase(itemState)) {
-                try {
-                    List<Map<String, Object>> tasks = client.queryRecords("sc_task", "request_item=" + itemSysId, 100);
-                    if (!tasks.isEmpty() && tasks.stream().allMatch(RequestProxyController::isClosedComplete)) {
-                        Map<String, Object> closeUpdate = new HashMap<>();
-                        closeUpdate.put("state", "3");
-                        closeUpdate.put("work_notes", "All fulfillment tasks are Closed Complete; the catalog request was closed automatically.");
-                        Map<String, Object> updated = client.updateRecord("sc_req_item", itemSysId, closeUpdate);
-                        if (updated != null) {
-                            record.putAll(updated);
-                            record.put("state", "3");
-                            record.put("stage", "complete");
-                            record.put("fulfillment_tasks_complete", true);
-                        }
-                    }
-                } catch (Exception ignored) {
-                    // Leave the RITM unchanged if ServiceNow task lookup/update is temporarily unavailable.
-                }
-            }
-        }
-        return record;
+    public Map<String, Object> getRequest(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/requests/" + sysId, verified.getTokenValue());
+        return res instanceof Map<?, ?> map ? (Map<String, Object>) map : Collections.emptyMap();
     }
 
+    /**
+     * Updates a service catalog requested item in ServiceNow under the caller's ACL context.
+     */
     @PatchMapping("/{sysId}")
-    public Map<String, Object> updateRequest(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
-        return client.updateRecord("sc_req_item", sysId, payload);
-    }
-
-    private static boolean isClosedComplete(Map<String, Object> task) {
-        String state = referenceValue(task.get("state")).replace(' ', '_');
-        return "3".equals(state) || "closed_complete".equalsIgnoreCase(state);
-    }
-
-    private static String referenceValue(Object value) {
-        if (value instanceof Map<?, ?> map) {
-            Object raw = map.get("value") != null ? map.get("value") : map.get("display_value");
-            return raw == null ? "" : String.valueOf(raw).trim();
-        }
-        return value == null ? "" : String.valueOf(value).trim();
+    public Map<String, Object> updateRequest(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        return client.invokeUnifiedItsmWrite("PATCH", "/requests/" + sysId, payload, verified.getTokenValue());
     }
 }

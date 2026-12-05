@@ -73,21 +73,24 @@ public class SecurityConfig {
             .authorizeHttpRequests(a -> a
                 .requestMatchers("/actuator/**").permitAll()
 
-                // All logged in users can view and create problems
+                // Employees and support roles can view their permitted problems and create new ones
                 .requestMatchers(HttpMethod.GET, "/api/problems", "/api/problems/**").authenticated()
                 .requestMatchers(HttpMethod.POST, "/api/problems").authenticated()
 
-                // Investigation, management, technical work, and status transitions
+                // Investigation, management, technical work, and status transitions restricted to ITIL/manager roles
                 .requestMatchers(
                     HttpMethod.PUT,
                     "/api/problems/*/management",
-                    "/api/problems/*/status",
+                    "/api/problems/*/status"
+                ).hasAnyRole("ADMIN", "MANAGER_ADMIN", "MANAGER", "PROBLEM_MANAGER")
+                .requestMatchers(
+                    HttpMethod.PUT,
                     "/api/problems/*/investigation",
                     "/api/problems/*/technical-work"
-                ).authenticated()
+                ).hasAnyRole("ADMIN", "MANAGER_ADMIN", "MANAGER", "PROBLEM_MANAGER", "PROBLEM_ANALYST", "TECHNICAL_SUPPORT_ENGINEER")
 
-                // Deletion
-                .requestMatchers(HttpMethod.DELETE, "/api/problems/**").authenticated()
+                // Deletion restricted to admins/managers
+                .requestMatchers(HttpMethod.DELETE, "/api/problems/**").hasAnyRole("ADMIN", "MANAGER_ADMIN", "PROBLEM_MANAGER")
 
                 .anyRequest().authenticated()
             )

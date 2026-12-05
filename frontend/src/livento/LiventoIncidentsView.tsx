@@ -11,6 +11,7 @@ import SearchRounded from '@mui/icons-material/SearchRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import { Dialog, DialogContent, DialogTitle, CircularProgress } from '@mui/material'
+import { useAuth } from '../auth/AuthContext'
 
 export interface IncidentItem {
   id: string
@@ -88,11 +89,14 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
   onNewIncident,
   onRefresh,
 }) => {
+  const { user } = useAuth()
   const [filter, setFilter] = useState<string>('All')
   const [search, setSearch] = useState('')
   const [openModal, setOpenModal] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+
+  const callerDisplay = user ? `${user.fullName} (@${user.username})` : ''
 
   // Form state
   const [form, setForm] = useState({
@@ -102,7 +106,6 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
     urgency: '2 - Medium',
     impact: '2 - Medium',
     assignment_group: '',
-    caller_id: 'System Administrator',
     comments: '',
   })
 
@@ -183,7 +186,6 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
           urgency: form.urgency.slice(0, 1),
           impact: form.impact.slice(0, 1),
           priority: computedPriority.slice(0, 1),
-          caller_id: form.caller_id,
         }
         if (form.assignment_group) {
           payload.assignment_group = form.assignment_group
@@ -201,7 +203,6 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
         urgency: '2 - Medium',
         impact: '2 - Medium',
         assignment_group: '',
-        caller_id: 'System Administrator',
         comments: '',
       })
       if (onRefresh) onRefresh()
@@ -678,13 +679,13 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '0.35rem' }}>
-                  Caller / Contact
+                  Caller / Authenticated Owner
                 </label>
                 <input
                   type="text"
-                  value={form.caller_id}
-                  onChange={(e) => setForm({ ...form, caller_id: e.target.value })}
-                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #cbd5e1', fontSize: '0.85rem', background: '#fff' }}
+                  disabled
+                  value={callerDisplay}
+                  style={{ width: '100%', padding: '0.55rem 0.85rem', borderRadius: '12px', border: '1px solid #e2e8f0', fontSize: '0.85rem', background: '#f8fafc', color: '#475569' }}
                 />
               </div>
             </div>

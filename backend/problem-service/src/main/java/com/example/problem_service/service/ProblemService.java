@@ -51,7 +51,12 @@ public class ProblemService {
             snPayload.put("category", p.getCategory() != null ? p.getCategory() : "Software");
             Map<String, Object> snResponse = serviceNowClient.createProblem(snPayload);
             if (snResponse != null && snResponse.get("number") != null) {
-                p.setProblemNumber(String.valueOf(snResponse.get("number")));
+                Object num = snResponse.get("number");
+                p.setProblemNumber(num instanceof Map<?, ?> m ? String.valueOf(m.get("display_value")) : String.valueOf(num));
+                Object sid = snResponse.get("sys_id");
+                if (sid != null) {
+                    p.setServicenowSysId(sid instanceof Map<?, ?> m ? String.valueOf(m.get("value")) : String.valueOf(sid));
+                }
             }
         } catch (Exception ignored) {
             // Graceful fallback to local PRB numbering

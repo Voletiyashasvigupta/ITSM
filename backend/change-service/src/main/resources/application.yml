@@ -29,9 +29,14 @@ eureka:
     prefer-ip-address: ${EUREKA_INSTANCE_PREFER_IP_ADDRESS:true}
 app:
   security:
-    open-access: ${OPEN_ACCESS:true}
+    open-access: ${OPEN_ACCESS:false}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000,http://localhost:5173}
+security:
+  jwt:
+    secret: ${JWT_SIGNING_SECRET:lrsOqxVRR53Tv6VUOZ4ZRW4G4mI5FlU0ODDQUvua6o-lcBbdH_2zuzTbzhg5mDik}
+    issuer: ${JWT_ISSUER_URI:northstar-auth}
+    audience: ${JWT_AUDIENCE:northstar-portal}
 management:
   endpoints:
     web:

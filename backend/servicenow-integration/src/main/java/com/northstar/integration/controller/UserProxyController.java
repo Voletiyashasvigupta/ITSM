@@ -12,20 +12,13 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * REST controller for proxying user identity, organizational group membership,
- * and reporting manager provisioning to external ServiceNow.
+ * REST controller for proxying idempotent user identity, role/group membership,
+ * and reporting manager synchronization to ServiceNow {@code sys_user}.
  */
 @RestController
 @RequestMapping("/integration/users")
 public class UserProxyController {
     private final ServiceNowApiClient client;
-
-    private static final Map<String, String> GROUP_NAME_MAP = Map.of(
-            "COMPANY_INFRASTRUCTURE", "Northstar - Company Infrastructure",
-            "CORPORATE", "Northstar - Corporate",
-            "GENERAL", "Northstar - General",
-            "MANAGEMENT", "Northstar - Management & Administration"
-    );
 
     private static final Map<String, String> GROUP_SYS_IDS = Map.of(
             "COMPANY_INFRASTRUCTURE", "95efa6862f3817107528118a6fa4e360",
@@ -38,41 +31,63 @@ public class UserProxyController {
         this.client = client;
     }
 
+    /**
+     * Synchronizes a portal user to ServiceNow {@code sys_user}, deduplicating by email and username,
+     * and assigns the appropriate organizational group/roles without transmitting plaintext passwords.
+     */
     @PostMapping
     public Map<String, Object> syncUser(@RequestBody Map<String, Object> payload) {
         String username = String.valueOf(payload.getOrDefault("username", "")).trim();
         String fullName = String.valueOf(payload.getOrDefault("fullName", "")).trim();
-        String email = String.valueOf(payload.getOrDefault("email", "")).trim();
+        String email = String.valueOf(payload.getOrDefault("email", "")).trim().toLowerCase();
+        String employeeId = String.valueOf(payload.getOrDefault("employeeId", "")).trim();
+        String role = String.valueOf(payload.getOrDefault("role", "EMPLOYEE")).trim().toUpperCase();
         String orgGroup = String.valueOf(payload.getOrDefault("orgGroup", "GENERAL")).trim().toUpperCase();
         String managerUsername = payload.get("managerUsername") != null ? String.valueOf(payload.get("managerUsername")).trim() : null;
 
-        if (username.isBlank()) {
-            return Map.of("error", "Username is required");
+        if (username.isBlank() && email.isBlank()) {
+            return Map.of("error", "Username or email is required");
         }
 
         Map<String, Object> result = new HashMap<>();
 
-        // 1. Check or create in sys_user (check user_name first, then fallback to email to avoid duplicates after username renames)
+        // 1. Deduplicate: check email first (reliable unique identifier), then user_name, then employee_number
         String userSysId = null;
         try {
-            Map<String, Object> existing = client.getUserByUsername(username);
+            Map<String, Object> existing = null;
+            if (!email.isBlank()) {
+                List<Map<String, Object>> byEmail = client.queryRecords("sys_user", "email=" + email, 1);
+                if (!byEmail.isEmpty()) existing = byEmail.get(0);
+            }
+            if (existing == null && !username.isBlank()) {
+                existing = client.getUserByUsername(username);
+            }
+            if (existing == null && !employeeId.isBlank()) {
+                List<Map<String, Object>> byEmp = client.queryRecords("sys_user", "employee_number=" + employeeId, 1);
+                if (!byEmp.isEmpty()) existing = byEmp.get(0);
+            }
             if (existing != null && existing.get("sys_id") != null) {
                 userSysId = String.valueOf(existing.get("sys_id"));
-            } else if (!email.isBlank()) {
-                List<Map<String, Object>> byEmail = client.queryRecords("sys_user", "email=" + email, 1);
-                if (!byEmail.isEmpty() && byEmail.get(0).get("sys_id") != null) {
-                    userSysId = String.valueOf(byEmail.get(0).get("sys_id"));
-                    String existingUserName = String.valueOf(byEmail.get(0).getOrDefault("user_name", "")).trim();
-                    if (!username.equalsIgnoreCase(existingUserName)) {
-                        client.updateRecord("sys_user", userSysId, Map.of("user_name", username));
-                    }
+                Map<String, Object> updates = new HashMap<>();
+                String existingUserName = String.valueOf(existing.getOrDefault("user_name", "")).trim();
+                if (!username.isBlank() && !username.equalsIgnoreCase(existingUserName)) {
+                    updates.put("user_name", username);
+                }
+                if (!email.isBlank() && !email.equalsIgnoreCase(String.valueOf(existing.getOrDefault("email", "")).trim())) {
+                    updates.put("email", email);
+                }
+                if (!employeeId.isBlank() && String.valueOf(existing.getOrDefault("employee_number", "")).isBlank()) {
+                    updates.put("employee_number", employeeId);
+                }
+                if (!updates.isEmpty()) {
+                    client.updateRecord("sys_user", userSysId, updates);
                 }
             }
         } catch (Exception ignored) {}
 
         if (userSysId == null) {
-            String firstName = fullName.contains(" ") ? fullName.substring(0, fullName.indexOf(' ')) : fullName;
-            String lastName = fullName.contains(" ") ? fullName.substring(fullName.indexOf(' ') + 1) : "";
+            String firstName = fullName.contains(" ") ? fullName.substring(0, fullName.indexOf(' ')).trim() : fullName;
+            String lastName = fullName.contains(" ") ? fullName.substring(fullName.indexOf(' ') + 1).trim() : "";
             if (firstName.isBlank()) firstName = username;
 
             Map<String, Object> userPayload = new HashMap<>();
@@ -81,6 +96,9 @@ public class UserProxyController {
             userPayload.put("last_name", lastName);
             userPayload.put("name", fullName.isBlank() ? username : fullName);
             userPayload.put("email", email);
+            if (!employeeId.isBlank()) {
+                userPayload.put("employee_number", employeeId);
+            }
             userPayload.put("active", "true");
 
             try {
@@ -94,15 +112,22 @@ public class UserProxyController {
         }
         result.put("userSysId", userSysId);
 
-        // 2. Assign to group in sys_user_grmember
-        String targetGroupId = GROUP_SYS_IDS.getOrDefault(orgGroup, GROUP_SYS_IDS.get("GENERAL"));
+        // 2. Map PortalRole & orgGroup to ServiceNow group idempotently (avoid duplicate sys_user_grmember rows)
+        String targetGroupKey = resolveGroupKeyForRole(role, orgGroup);
+        String targetGroupId = GROUP_SYS_IDS.getOrDefault(targetGroupKey, GROUP_SYS_IDS.get("GENERAL"));
         if (userSysId != null && targetGroupId != null) {
             try {
-                Map<String, Object> memberPayload = new HashMap<>();
-                memberPayload.put("user", userSysId);
-                memberPayload.put("group", targetGroupId);
-                Map<String, Object> grMember = client.createRecord("sys_user_grmember", memberPayload);
-                result.put("groupMemberSysId", grMember != null ? grMember.get("sys_id") : null);
+                List<Map<String, Object>> existingMemberships = client.queryRecords(
+                        "sys_user_grmember", "user=" + userSysId + "^group=" + targetGroupId, 1);
+                if (existingMemberships.isEmpty()) {
+                    Map<String, Object> memberPayload = new HashMap<>();
+                    memberPayload.put("user", userSysId);
+                    memberPayload.put("group", targetGroupId);
+                    Map<String, Object> grMember = client.createRecord("sys_user_grmember", memberPayload);
+                    result.put("groupMemberSysId", grMember != null ? grMember.get("sys_id") : null);
+                } else {
+                    result.put("groupMemberSysId", existingMemberships.get(0).get("sys_id"));
+                }
             } catch (Exception ex) {
                 result.put("groupAssignmentNote", ex.getMessage());
             }
@@ -119,8 +144,21 @@ public class UserProxyController {
             } catch (Exception ignored) {}
         }
 
-        result.put("status", "SYNCED");
+        result.put("status", userSysId != null ? "SYNCED" : "FAILED");
         return result;
+    }
+
+    /**
+     * Maps portal role and organizational group to the target ServiceNow group key.
+     */
+    private static String resolveGroupKeyForRole(String role, String orgGroup) {
+        if ("MANAGER_ADMIN".equals(role) || "ADMIN".equals(role)) {
+            return "MANAGEMENT";
+        }
+        if ("MANAGER".equals(role) && ("GENERAL".equals(orgGroup) || orgGroup.isBlank())) {
+            return "CORPORATE";
+        }
+        return GROUP_SYS_IDS.containsKey(orgGroup) ? orgGroup : "GENERAL";
     }
 
     @GetMapping("/{username}")

@@ -1,11 +1,15 @@
 package com.northstar.integration.controller;
 
 import com.northstar.integration.client.ServiceNowApiClient;
+import com.northstar.integration.security.JwtIdentityHelper;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -61,24 +65,36 @@ public class ProblemProxyController {
     }
 
     /**
-     * Lists live problem tickets from ServiceNow Table API with display values.
+     * Lists Problem tickets scoped by the authenticated user's ServiceNow ACL visibility.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping
-    public List<Map<String, Object>> listProblems(@RequestParam(value = "limit", defaultValue = "50") int limit) {
-        return client.queryRecords("problem", "ORDERBYDESCsys_created_on", limit, true);
+    public List<Map<String, Object>> listProblems(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(value = "limit", defaultValue = "50") int limit) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/problems?limit=" + limit, verified.getTokenValue());
+        return res instanceof List<?> list ? (List<Map<String, Object>>) list : Collections.emptyList();
     }
 
     /**
-     * Creates a Problem ticket in ServiceNow and waits briefly for automated RCA triage routing.
+     * Creates a Problem ticket in ServiceNow under the authenticated caller's identity and waits for triage.
      */
     @PostMapping
-    public Map<String, Object> createProblem(@RequestBody Map<String, Object> payload) {
-        Map<String, Object> created = client.createProblem(payload);
+    public Map<String, Object> createProblem(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Map<String, Object> sanitized = new HashMap<>(payload);
+        if (!JwtIdentityHelper.isManagerOrAdmin(verified) && !JwtIdentityHelper.isInternalService(verified)) {
+            sanitized.remove("opened_by");
+        }
+        Map<String, Object> created = client.invokeUnifiedItsmWrite("POST", "/problems", sanitized, verified.getTokenValue());
         String sysId = extractValue(created.get("sys_id"));
         if (!sysId.isBlank()) {
             waitForFlowCompletion(sysId, FLOW_PROBLEM_TRIAGE);
             try {
-                return client.getRecord("problem", sysId, true);
+                return getProblem(verified, sysId);
             } catch (Exception ignored) {
                 return created;
             }
@@ -87,27 +103,42 @@ public class ProblemProxyController {
     }
 
     /**
-     * Retrieves a Problem ticket with display values.
+     * Retrieves a Problem ticket under the authenticated caller's ACL context.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping("/{sysId}")
-    public Map<String, Object> getProblem(@PathVariable("sysId") String sysId) {
-        return client.getRecord("problem", sysId, true);
+    public Map<String, Object> getProblem(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/problems/" + sysId, verified.getTokenValue());
+        return res instanceof Map<?, ?> map ? (Map<String, Object>) map : Collections.emptyMap();
     }
 
     /**
-     * Returns full Problem lifecycle bundle: problem record, linked incidents, linked RFC change request,
-     * journal work notes/comments, and ServiceNow flow executions.
+     * Returns full Problem lifecycle bundle under the authenticated caller's ACL context.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping("/{sysId}/lifecycle")
-    public Map<String, Object> getProblemLifecycle(@PathVariable("sysId") String sysId) {
-        return buildLifecycleBundle(sysId);
+    public Map<String, Object> getProblemLifecycle(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/problems/" + sysId + "/lifecycle", verified.getTokenValue());
+        Map<String, Object> bundle = res instanceof Map<?, ?> map ? new HashMap<>((Map<String, Object>) map) : new HashMap<>();
+        bundle.putIfAbsent("serviceNowRecordUrl", client.getBaseUrl() + "/nav_to.do?uri=problem.do?sys_id=" + sysId);
+        return bundle;
     }
 
     /**
-     * Adds an internal work note or comment to a ServiceNow Problem and returns the refreshed lifecycle bundle.
+     * Adds an internal work note or comment to a ServiceNow Problem under the caller's identity and ACLs.
      */
     @PostMapping("/{sysId}/comments")
-    public Map<String, Object> addComment(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
+    public Map<String, Object> addComment(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
         String note = stringValue(payload.get("workNotes"));
         if (note.isBlank()) {
             note = stringValue(payload.get("comment"));
@@ -115,20 +146,23 @@ public class ProblemProxyController {
         if (note.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Work note or comment text is required");
         }
-        boolean useComments = payload.containsKey("internal") && !Boolean.parseBoolean(stringValue(payload.get("internal")));
-        client.updateRecord("problem", sysId, Map.of(useComments ? "comments" : "work_notes", note));
-        return buildLifecycleBundle(sysId);
+        Map<String, Object> body = new HashMap<>();
+        body.put("comment", note);
+        body.put("internal", !payload.containsKey("internal") || Boolean.parseBoolean(stringValue(payload.get("internal"))));
+        client.invokeUnifiedItsmWrite("POST", "/problems/" + sysId + "/comments", body, verified.getTokenValue());
+        return getProblemLifecycle(verified, sysId);
     }
 
     /**
-     * Transitions a ServiceNow Problem state and/or updates RCA/fix/resolution fields,
-     * waiting for ServiceNow Change creation and Incident auto-resolve flows when triggered.
+     * Transitions a ServiceNow Problem state and/or updates RCA/fix/resolution fields under caller ACLs.
      */
     @PostMapping("/{sysId}/transition")
     public Map<String, Object> transitionProblem(
+            @AuthenticationPrincipal Jwt jwt,
             @PathVariable("sysId") String sysId,
             @RequestBody Map<String, Object> payload) {
-        Map<String, Object> current = client.getRecord("problem", sysId, true);
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Map<String, Object> current = getProblem(verified, sysId);
         String currentState = extractValue(current.get("state"));
         String currentRfc = extractValue(current.get("rfc"));
         String currentCauseNotes = extractValue(current.get("cause_notes"));
@@ -209,13 +243,13 @@ public class ProblemProxyController {
                 } else if (!resolutionCode.isBlank()) {
                     stepPayload.put("resolution_code", resolutionCode);
                 }
-                client.transitionProblem(sysId, stepPayload);
+                client.transitionProblem(sysId, stepPayload, verified.getTokenValue());
             }
         } else {
-            client.updateRecord("problem", sysId, patch);
+            client.transitionProblem(sysId, patch, verified.getTokenValue());
         }
 
-        Map<String, Object> afterPatch = client.getRecord("problem", sysId, true);
+        Map<String, Object> afterPatch = getProblem(verified, sysId);
         String afterState = extractValue(afterPatch.get("state"));
         boolean stateApplied = !requestedStateChange || stateCode.equals(currentState) || stateCode.equals(afterState);
 
@@ -235,18 +269,20 @@ public class ProblemProxyController {
             waitForFlowCompletion(sysId, FLOW_AUTO_RESOLVE_INCIDENTS);
         }
 
-        Map<String, Object> bundle = buildLifecycleBundle(sysId);
+        Map<String, Object> bundle = getProblemLifecycle(verified, sysId);
         bundle.put("stateTransitionApplied", stateApplied);
         return bundle;
     }
 
     /**
-     * Links an existing ServiceNow Incident to this Problem via incident.u_problem_id.
+     * Links an existing ServiceNow Incident to this Problem via incident.u_problem_id under caller ACLs.
      */
     @PostMapping("/{sysId}/link-incident")
     public Map<String, Object> linkIncident(
+            @AuthenticationPrincipal Jwt jwt,
             @PathVariable("sysId") String sysId,
             @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
         String incidentSysId = stringValue(payload.get("incidentSysId"));
         if (incidentSysId.isBlank()) {
             incidentSysId = stringValue(payload.get("incident_sys_id"));
@@ -254,25 +290,20 @@ public class ProblemProxyController {
         if (incidentSysId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "incidentSysId is required");
         }
-
-        Map<String, Object> problem = client.getRecord("problem", sysId, true);
-        String prbNum = extractDisplay(problem.get("number"));
-        Map<String, Object> incident = client.getRecord("incident", incidentSysId, true);
-        String incNum = extractDisplay(incident.get("number"));
-
-        client.updateRecord("incident", incidentSysId, Map.of(
-                "u_problem_id", sysId,
-                "work_notes", "[NORTHSTAR] Linked to Problem " + (prbNum.isBlank() ? sysId : prbNum)
-        ));
-        client.updateRecord("problem", sysId, Map.of(
-                "work_notes", "[NORTHSTAR] Linked Incident " + (incNum.isBlank() ? incidentSysId : incNum)
-        ));
-        return buildLifecycleBundle(sysId);
+        return client.invokeUnifiedItsmWrite(
+                "POST",
+                "/problems/" + sysId + "/link-incident",
+                Map.of("incidentSysId", incidentSysId),
+                verified.getTokenValue());
     }
 
     @PatchMapping("/{sysId}")
-    public Map<String, Object> updateProblem(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
-        return client.updateRecord("problem", sysId, payload);
+    public Map<String, Object> updateProblem(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        return client.transitionProblem(sysId, payload, verified.getTokenValue());
     }
 
     private Map<String, Object> buildLifecycleBundle(String sysId) {

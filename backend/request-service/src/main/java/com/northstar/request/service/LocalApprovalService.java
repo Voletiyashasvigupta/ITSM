@@ -173,12 +173,6 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
 
     @Override
     public List<ApprovalResponse> history(String actor, boolean isAdmin, boolean isManager) {
-        if (isAdmin) {
-            return approvals.findAll().stream()
-                    .filter(a -> !"PENDING".equals(a.getDecision()))
-                    .sorted((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()))
-                    .map(this::view).toList();
-        }
         return approvals.findByApproverIdOrderByCreatedAtDesc(actor).stream()
                 .filter(a -> !"PENDING".equals(a.getDecision()))
                 .map(this::view).toList();

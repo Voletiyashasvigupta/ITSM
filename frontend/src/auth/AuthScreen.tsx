@@ -109,7 +109,7 @@ export default function AuthScreen() {
       } else {
         const reg = await register(fullName, email, password, username, employeeId)
         const assignedUsername = reg.username || username.trim().toLowerCase() || deriveFirstNamePreview(fullName)
-        setNotice(`Account created! Username set to @${assignedUsername}. You can sign in once activated by Admin.`)
+        setNotice(`Account created and synced! Username set to @${assignedUsername}. You can sign in right away.`)
         setMode('login')
         setUsername(assignedUsername)
         setPassword('')

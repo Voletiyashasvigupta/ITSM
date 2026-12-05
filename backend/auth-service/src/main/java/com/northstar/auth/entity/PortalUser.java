@@ -64,6 +64,18 @@ public class PortalUser {
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
+    /** ServiceNow sys_user.sys_id mapped to this portal user. */
+    @Column(name = "servicenow_sys_id", length = 32)
+    private String servicenowSysId;
+
+    /** Synchronization state with ServiceNow sys_user (PENDING, SYNCED, FAILED). */
+    @Column(name = "servicenow_sync_status", length = 24)
+    private String servicenowSyncStatus;
+
+    /** Last recorded ServiceNow synchronization error message, if any. */
+    @Column(name = "servicenow_sync_error", length = 500)
+    private String servicenowSyncError;
+
     /**
      * Protected no-arg constructor required by JPA specification.
      */
@@ -215,4 +227,30 @@ public class PortalUser {
 
     /** @param passwordHash New BCrypt password hash. */
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
+
+    /** @return Mapped ServiceNow sys_user.sys_id, or null if not yet synchronized. */
+    public String getServicenowSysId() { return servicenowSysId; }
+
+    /** @param servicenowSysId Mapped ServiceNow sys_user.sys_id. */
+    public void setServicenowSysId(String servicenowSysId) {
+        this.servicenowSysId = (servicenowSysId != null && !servicenowSysId.isBlank()) ? servicenowSysId.trim() : null;
+    }
+
+    /** @return ServiceNow synchronization status (PENDING, SYNCED, FAILED). */
+    public String getServicenowSyncStatus() { return servicenowSyncStatus; }
+
+    /** @param servicenowSyncStatus ServiceNow synchronization status. */
+    public void setServicenowSyncStatus(String servicenowSyncStatus) { this.servicenowSyncStatus = servicenowSyncStatus; }
+
+    /** @return Last ServiceNow synchronization error message. */
+    public String getServicenowSyncError() { return servicenowSyncError; }
+
+    /** @param servicenowSyncError Last ServiceNow synchronization error message. */
+    public void setServicenowSyncError(String servicenowSyncError) {
+        if (servicenowSyncError != null && servicenowSyncError.length() > 500) {
+            this.servicenowSyncError = servicenowSyncError.substring(0, 500);
+        } else {
+            this.servicenowSyncError = servicenowSyncError;
+        }
+    }
 }

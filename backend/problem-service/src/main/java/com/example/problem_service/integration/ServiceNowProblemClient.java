@@ -8,14 +8,15 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 /**
  * Client component for dispatching problem records to the ServiceNow integration boundary.
  *
- * <p><b>Purpose:</b> Communicates with {@code servicenow-integration} to synchronize problem
- * tickets directly with the external ServiceNow Cloud instance (creating a {@code problem} record).
+ * <p>Propagates the authenticated user's Bearer JWT stored in {@link SecurityContextHolder}.
  */
 @Component
 public class ServiceNowProblemClient {
@@ -33,17 +34,18 @@ public class ServiceNowProblemClient {
     }
 
     /**
-     * Submits a problem payload to ServiceNow.
-     *
-     * @param payload Map containing problem fields (short_description, description, priority, category).
-     * @return Map containing ServiceNow ticket attributes (number, sys_id), or {@code null} if integration fails.
+     * Submits a problem payload to ServiceNow with the caller's Bearer JWT.
      */
     public Map<String, Object> createProblem(Map<String, Object> payload) {
         try {
-            return restClient.post()
+            var spec = restClient.post()
                     .uri("/problems")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(payload)
+                    .contentType(MediaType.APPLICATION_JSON);
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getCredentials() instanceof String token && !token.isBlank()) {
+                spec = spec.header("Authorization", "Bearer " + token);
+            }
+            return spec.body(payload)
                     .retrieve()
                     .body(new ParameterizedTypeReference<Map<String, Object>>() {});
         } catch (Exception ex) {
