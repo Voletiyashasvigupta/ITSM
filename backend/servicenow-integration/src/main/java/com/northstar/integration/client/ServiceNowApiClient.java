@@ -736,14 +736,87 @@ public class ServiceNowApiClient {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> transitionProblem(String sysId, Map<String, Object> payload) {
+        return transitionProblem(sysId, payload, null);
+    }
+
+    /**
+     * Transitions a ServiceNow Problem with optional caller JWT forwarding for server-side identity & ACL checks.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> transitionProblem(String sysId, Map<String, Object> payload, String callerJwt) {
         requireConfiguration();
         String authHeader = buildAuthorizationHeader();
         try {
             Map<String, Object> response = restClient.post()
                     .uri(properties.baseUrl() + "/api/1579495/northstar_problem/" + sysId + "/transition")
-                    .headers(headers -> headers.set("Authorization", authHeader))
+                    .headers(headers -> {
+                        headers.set("Authorization", authHeader);
+                        if (callerJwt != null && !callerJwt.isBlank()) {
+                            headers.set("X-Northstar-JWT", callerJwt);
+                        }
+                    })
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(payload)
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            if (response != null && response.get("result") instanceof Map<?, ?> result) {
+                return (Map<String, Object>) result;
+            }
+            return response != null ? response : Collections.emptyMap();
+        } catch (RestClientResponseException ex) {
+            throw new ResponseStatusException(ex.getStatusCode(), extractServiceNowErrorMessage(ex));
+        }
+    }
+
+    /**
+     * Executes an authenticated GET request against the Northstar Unified ITSM Scripted REST API
+     * ({@code /api/1579495/northstar_itsm}), forwarding the caller's Spring Boot JWT in {@code X-Northstar-JWT}.
+     */
+    @SuppressWarnings("unchecked")
+    public Object invokeUnifiedItsmGet(String relativePath, String callerJwt) {
+        requireConfiguration();
+        String authHeader = buildAuthorizationHeader();
+        try {
+            Map<String, Object> response = restClient.get()
+                    .uri(properties.baseUrl() + "/api/1579495/northstar_itsm" + relativePath)
+                    .headers(headers -> {
+                        headers.set("Authorization", authHeader);
+                        if (callerJwt != null && !callerJwt.isBlank()) {
+                            headers.set("X-Northstar-JWT", callerJwt);
+                        }
+                    })
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            if (response != null && response.containsKey("result")) {
+                return response.get("result");
+            }
+            return response;
+        } catch (RestClientResponseException ex) {
+            throw new ResponseStatusException(ex.getStatusCode(), extractServiceNowErrorMessage(ex));
+        }
+    }
+
+    /**
+     * Executes an authenticated POST or PATCH request against the Northstar Unified ITSM Scripted REST API
+     * ({@code /api/1579495/northstar_itsm}), forwarding the caller's Spring Boot JWT in {@code X-Northstar-JWT}.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> invokeUnifiedItsmWrite(String method, String relativePath, Map<String, Object> payload, String callerJwt) {
+        requireConfiguration();
+        String authHeader = buildAuthorizationHeader();
+        try {
+            RestClient.RequestBodySpec spec = "PATCH".equalsIgnoreCase(method)
+                    ? restClient.patch().uri(properties.baseUrl() + "/api/1579495/northstar_itsm" + relativePath)
+                    : restClient.post().uri(properties.baseUrl() + "/api/1579495/northstar_itsm" + relativePath);
+            Map<String, Object> response = spec
+                    .headers(headers -> {
+                        headers.set("Authorization", authHeader);
+                        if (callerJwt != null && !callerJwt.isBlank()) {
+                            headers.set("X-Northstar-JWT", callerJwt);
+                        }
+                    })
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload != null ? payload : Collections.emptyMap())
                     .retrieve()
                     .body(new ParameterizedTypeReference<Map<String, Object>>() {});
             if (response != null && response.get("result") instanceof Map<?, ?> result) {

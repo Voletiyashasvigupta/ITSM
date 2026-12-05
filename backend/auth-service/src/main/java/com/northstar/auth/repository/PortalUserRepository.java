@@ -109,6 +109,14 @@ public interface PortalUserRepository extends JpaRepository<PortalUser, UUID> {
     List<PortalUser> findAllByRoleInAndActiveTrueOrderByFullNameAsc(Collection<PortalRole> roles);
 
     /**
+     * Finds a user by their mapped ServiceNow sys_user.sys_id.
+     *
+     * @param servicenowSysId 32-character ServiceNow sys_id.
+     * @return Optional containing the user if found.
+     */
+    Optional<PortalUser> findByServicenowSysId(String servicenowSysId);
+
+    /**
      * Finds all direct reports for a given personal manager.
      *
      * @param managerId UUID of the personal manager.

@@ -8,14 +8,16 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 /**
  * Client component for dispatching change requests to the ServiceNow integration boundary.
  *
- * <p><b>Purpose:</b> Communicates with {@code servicenow-integration} to synchronize change
- * requests directly with the external ServiceNow Cloud instance (creating a {@code change_request} record).
+ * <p>Propagates the authenticated user's Bearer JWT from {@link SecurityContextHolder}.
  */
 @Component
 public class ServiceNowChangeClient {
@@ -33,17 +35,18 @@ public class ServiceNowChangeClient {
     }
 
     /**
-     * Submits a change request payload to ServiceNow.
-     *
-     * @param payload Map containing change fields (short_description, description, justification, priority, category, etc.).
-     * @return Map containing ServiceNow ticket attributes (number, sys_id), or {@code null} if integration fails.
+     * Submits a change request payload to ServiceNow with the caller's Bearer JWT.
      */
     public Map<String, Object> createChange(Map<String, Object> payload) {
         try {
-            return restClient.post()
+            var spec = restClient.post()
                     .uri("/changes")
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(payload)
+                    .contentType(MediaType.APPLICATION_JSON);
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth instanceof JwtAuthenticationToken jwtAuth && jwtAuth.getToken() != null) {
+                spec = spec.header("Authorization", "Bearer " + jwtAuth.getToken().getTokenValue());
+            }
+            return spec.body(payload)
                     .retrieve()
                     .body(new ParameterizedTypeReference<Map<String, Object>>() {});
         } catch (Exception ex) {

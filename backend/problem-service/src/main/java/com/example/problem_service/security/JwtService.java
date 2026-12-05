@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Locale;
+import java.util.Set;
 import io.jsonwebtoken.JwtException;
 
 /**
@@ -30,6 +31,12 @@ public class JwtService {
 
     @Value("${jwt.secret}")
     private String secret;
+
+    @Value("${jwt.issuer:northstar-auth}")
+    private String issuer;
+
+    @Value("${jwt.audience:northstar-portal}")
+    private String audience;
 
     /**
      * Resolves the SecretKey from either UTF-8 bytes or Base64 decoding.
@@ -53,62 +60,57 @@ public class JwtService {
     }
 
     /**
-     * Validates that the provided token has a valid signature and is not malformed or expired.
-     *
-     * <p><b>Purpose:</b> Fast token authenticity check.
-     *
-     * <p><b>Downstream / Workflow:</b> Called by {@link JwtAuthenticationFilter#doFilterInternal} on every API request.
-     *
-     * @param token Bearer JWT string.
-     * @return {@code true} if valid; {@code false} otherwise.
+     * Validates signature, expiration, issuer, and audience claims on the provided JWT token.
      */
     public boolean validateToken(String token) {
         try {
-            Jwts.parser()
-                .verifyWith(getSigningKey())
-                .build()
-                .parseSignedClaims(token);
-            return true;
+            Claims claims = parseClaimsWithKey(token, getSigningKey());
+            return validateIssuerAndAudience(claims);
         } catch (JwtException | IllegalArgumentException e) {
             try {
                 byte[] b64Bytes = Decoders.BASE64.decode(secret);
-                Jwts.parser()
-                    .verifyWith(Keys.hmacShaKeyFor(b64Bytes))
-                    .build()
-                    .parseSignedClaims(token);
-                return true;
+                Claims claims = parseClaimsWithKey(token, Keys.hmacShaKeyFor(b64Bytes));
+                return validateIssuerAndAudience(claims);
             } catch (Exception ex) {
-                System.out.println("JWT VALIDATION FAILED: " + e.getClass().getSimpleName() + " - " + e.getMessage());
                 return false;
             }
         }
     }
 
+    private Claims parseClaimsWithKey(String token, SecretKey key) {
+        return Jwts.parser()
+                .verifyWith(key)
+                .requireIssuer(issuer)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
+    }
+
+    private boolean validateIssuerAndAudience(Claims claims) {
+        if (audience == null || audience.isBlank()) {
+            return true;
+        }
+        Set<String> audSet = claims.getAudience();
+        return audSet != null && audSet.contains(audience);
+    }
+
     /**
      * Parses and extracts claims payload from the token.
-     *
-     * <p><b>Purpose:</b> Internal claim decoder.
-     *
-     * <p><b>Downstream / Workflow:</b> Used by {@link #extractEmail(String)} and {@link #extractRoles(String)}.
-     *
-     * @param token Bearer token string.
-     * @return Decoded Claims payload.
      */
     private Claims getClaims(String token) {
         try {
-            return Jwts.parser()
-                .verifyWith(getSigningKey())
-                .build()
-                .parseSignedClaims(token)
-                .getPayload();
+            return parseClaimsWithKey(token, getSigningKey());
         } catch (Exception e) {
             byte[] b64Bytes = Decoders.BASE64.decode(secret);
-            return Jwts.parser()
-                .verifyWith(Keys.hmacShaKeyFor(b64Bytes))
-                .build()
-                .parseSignedClaims(token)
-                .getPayload();
+            return parseClaimsWithKey(token, Keys.hmacShaKeyFor(b64Bytes));
         }
+    }
+
+    /**
+     * Extracts the JWT subject UUID ({@code sub}).
+     */
+    public String extractSubject(String token) {
+        return getClaims(token).getSubject();
     }
 
     /**

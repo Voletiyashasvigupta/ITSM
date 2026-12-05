@@ -18,6 +18,9 @@ services:
       SERVICENOW_CLIENT_ID: ${SERVICENOW_CLIENT_ID:-}
       SERVICENOW_CLIENT_SECRET: ${SERVICENOW_CLIENT_SECRET:-}
       SERVICENOW_TOKEN_URI: ${SERVICENOW_TOKEN_URI:-}
+      JWT_SIGNING_SECRET: ${JWT_SIGNING_SECRET:?Set JWT_SIGNING_SECRET in backend/.env}
+      JWT_ISSUER_URI: ${JWT_ISSUER_URI:-northstar-auth}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-northstar-portal}
     depends_on:
       - service-registry
 

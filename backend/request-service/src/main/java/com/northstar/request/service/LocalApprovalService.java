@@ -86,11 +86,7 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
 
     @Override
     public List<ApprovalResponse> pending(String actor, boolean isAdmin, boolean isManager) {
-        if (isAdmin) {
-            return approvals.findByDecisionOrderByCreatedAtDesc("PENDING").stream()
-                    .map(this::view).toList();
-        }
-        if (isManager) {
+        if (isManager || isAdmin) {
             List<ApprovalEntity> directlyAssigned = approvals.findByApproverIdAndDecisionOrderByCreatedAtDesc(actor, "PENDING");
             Set<UUID> seenApprovalIds = directlyAssigned.stream().map(ApprovalEntity::getId).collect(Collectors.toSet());
             List<ApprovalEntity> allScoped = new ArrayList<>(directlyAssigned);
@@ -117,12 +113,6 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
 
     @Override
     public List<ApprovalResponse> history(String actor, boolean isAdmin, boolean isManager) {
-        if (isAdmin) {
-            return approvals.findAll().stream()
-                    .filter(a -> !"PENDING".equals(a.getDecision()))
-                    .sorted((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()))
-                    .map(this::view).toList();
-        }
         return approvals.findByApproverIdOrderByCreatedAtDesc(actor).stream()
                 .filter(a -> !"PENDING".equals(a.getDecision()))
                 .map(this::view).toList();

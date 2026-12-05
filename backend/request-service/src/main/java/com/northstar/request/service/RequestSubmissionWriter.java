@@ -113,15 +113,19 @@ public class RequestSubmissionWriter {
                 }
             });
             snPayload.put("special_instructions", special.toString().trim());
-            String userForServiceNow = storedFields.get("username");
-            if (userForServiceNow == null || userForServiceNow.isBlank()) {
-                userForServiceNow = storedFields.get("userEmail");
-            }
-            if (userForServiceNow == null || userForServiceNow.isBlank()) {
-                userForServiceNow = storedFields.get("email");
-            }
-            if (userForServiceNow == null || userForServiceNow.isBlank()) {
-                userForServiceNow = input.requestedForId().trim();
+            // Derive ServiceNow user identity from the authenticated JWT when available, never free-form fields.
+            String userForServiceNow = input.requestedForId().trim();
+            var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            if (auth instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken jwtAuth
+                    && jwtAuth.getToken() != null
+                    && input.requestedForId().trim().equals(requesterId)) {
+                Object snSysIdClaim = jwtAuth.getToken().getClaims().get("servicenow_sys_id");
+                Object unameClaim = jwtAuth.getToken().getClaims().get("username");
+                if (snSysIdClaim != null && !String.valueOf(snSysIdClaim).isBlank()) {
+                    userForServiceNow = String.valueOf(snSysIdClaim).trim();
+                } else if (unameClaim != null && !String.valueOf(unameClaim).isBlank()) {
+                    userForServiceNow = String.valueOf(unameClaim).trim();
+                }
             }
             snPayload.put("requested_for", userForServiceNow);
             snPayload.put("opened_by", userForServiceNow);

@@ -1,10 +1,14 @@
 package com.northstar.integration.controller;
 
 import com.northstar.integration.client.ServiceNowApiClient;
+import com.northstar.integration.security.JwtIdentityHelper;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -17,6 +21,10 @@ import org.springframework.web.server.ResponseStatusException;
 
 /**
  * REST controller for proxying incident creation, triage/lifecycle details, comments, and state updates to ServiceNow.
+ *
+ * <p>All requests are authenticated via Spring Boot {@link Jwt} and forwarded to ServiceNow's
+ * {@code /api/1579495/northstar_itsm} Scripted REST API with {@code X-Northstar-JWT} so ServiceNow
+ * verifies the token, impersonates the authenticated user, enforces ACLs, and stamps true ownership.
  */
 @RestController
 @RequestMapping("/integration/incidents")
@@ -40,25 +48,39 @@ public class IncidentProxyController {
     }
 
     /**
-     * Lists live incidents directly from ServiceNow Table API with display values for assignment, state, and priority.
+     * Lists ServiceNow incidents scoped by the authenticated user's ACL visibility.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping
-    public List<Map<String, Object>> listIncidents(@RequestParam(value = "limit", defaultValue = "50") int limit) {
-        return client.queryRecords("incident", "ORDERBYDESCsys_created_on", limit, true);
+    public List<Map<String, Object>> listIncidents(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestParam(value = "limit", defaultValue = "50") int limit) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/incidents?limit=" + limit, verified.getTokenValue());
+        return res instanceof List<?> list ? (List<Map<String, Object>>) list : Collections.emptyList();
     }
 
     /**
-     * Creates an incident in ServiceNow and briefly waits for automated triage routing to settle.
+     * Creates an incident in ServiceNow under the authenticated caller's identity and waits briefly for triage.
      */
     @PostMapping
-    public Map<String, Object> createIncident(@RequestBody Map<String, Object> payload) {
-        Map<String, Object> created = client.createIncident(payload);
-        Object sysIdObj = created.get("sys_id");
-        if (sysIdObj != null) {
+    public Map<String, Object> createIncident(
+            @AuthenticationPrincipal Jwt jwt,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Map<String, Object> sanitized = new HashMap<>(payload);
+        // Never trust free-text caller_id/opened_by supplied by non-admin callers; ServiceNow derives it from JWT.
+        if (!JwtIdentityHelper.isManagerOrAdmin(verified) && !JwtIdentityHelper.isInternalService(verified)) {
+            sanitized.remove("caller_id");
+            sanitized.remove("opened_by");
+        }
+        Map<String, Object> created = client.invokeUnifiedItsmWrite("POST", "/incidents", sanitized, verified.getTokenValue());
+        Object sysIdObj = extractValue(created.get("sys_id"));
+        if (sysIdObj != null && !String.valueOf(sysIdObj).isBlank()) {
             String sysId = String.valueOf(sysIdObj);
             waitForFlowCompletion(sysId, "eee5cb8e2fb817107528118a6fa4e3b0");
             try {
-                return client.getRecord("incident", sysId, true);
+                return getIncident(verified, sysId);
             } catch (Exception ignored) {
                 return created;
             }
@@ -67,26 +89,40 @@ public class IncidentProxyController {
     }
 
     /**
-     * Retrieves an incident from ServiceNow by sys_id with display values.
+     * Retrieves an incident from ServiceNow by sys_id under the caller's ACL context.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping("/{sysId}")
-    public Map<String, Object> getIncident(@PathVariable("sysId") String sysId) {
-        return client.getRecord("incident", sysId, true);
+    public Map<String, Object> getIncident(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/incidents/" + sysId, verified.getTokenValue());
+        return res instanceof Map<?, ?> map ? (Map<String, Object>) map : Collections.emptyMap();
     }
 
     /**
      * Returns full ServiceNow incident details including journal work notes/comments and flow executions.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping("/{sysId}/lifecycle")
-    public Map<String, Object> getIncidentLifecycle(@PathVariable("sysId") String sysId) {
-        return buildLifecycleBundle(sysId);
+    public Map<String, Object> getIncidentLifecycle(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/incidents/" + sysId + "/lifecycle", verified.getTokenValue());
+        return res instanceof Map<?, ?> map ? (Map<String, Object>) map : Collections.emptyMap();
     }
 
     /**
-     * Posts a comment or work note onto a ServiceNow incident and returns the refreshed lifecycle bundle.
+     * Posts a comment or work note onto a ServiceNow incident under the caller's identity and ACLs.
      */
     @PostMapping("/{sysId}/comments")
-    public Map<String, Object> addComment(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
+    public Map<String, Object> addComment(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
         String comment = stringValue(payload.get("comment"));
         if (comment.isBlank()) {
             comment = stringValue(payload.get("workNotes"));
@@ -94,18 +130,21 @@ public class IncidentProxyController {
         if (comment.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Comment text is required");
         }
-        String field = Boolean.parseBoolean(stringValue(payload.get("internal"))) ? "work_notes" : "comments";
-        client.updateRecord("incident", sysId, Map.of(field, comment));
-        return buildLifecycleBundle(sysId);
+        Map<String, Object> body = new HashMap<>();
+        body.put("comment", comment);
+        body.put("internal", Boolean.parseBoolean(stringValue(payload.get("internal"))));
+        return client.invokeUnifiedItsmWrite("POST", "/incidents/" + sysId + "/comments", body, verified.getTokenValue());
     }
 
     /**
-     * Updates a ServiceNow incident's state (supporting resolution codes/notes and waiting for auto-close on Resolved).
+     * Updates a ServiceNow incident's state under the caller's identity and ACLs.
      */
     @PostMapping("/{sysId}/transition")
     public Map<String, Object> transitionIncident(
+            @AuthenticationPrincipal Jwt jwt,
             @PathVariable("sysId") String sysId,
             @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
         String rawState = stringValue(payload.get("state"));
         if (rawState.isBlank()) {
             rawState = stringValue(payload.get("status"));
@@ -139,38 +178,29 @@ public class IncidentProxyController {
             patch.put("work_notes", workNotes);
         }
 
-        client.updateRecord("incident", sysId, patch);
+        Map<String, Object> res = client.invokeUnifiedItsmWrite(
+                "POST", "/incidents/" + sysId + "/transition", patch, verified.getTokenValue());
         if ("6".equals(stateCode)) {
             waitForFlowCompletion(sysId, "affdf58b2fb8db107528118a6fa4e35a");
+            try {
+                return getIncidentLifecycle(verified, sysId);
+            } catch (Exception ignored) {
+                return res;
+            }
         }
-        return buildLifecycleBundle(sysId);
+        return res;
     }
 
     /**
-     * Updates an incident in ServiceNow by sys_id.
+     * Updates an incident in ServiceNow by sys_id under the caller's identity and ACLs.
      */
     @PatchMapping("/{sysId}")
-    public Map<String, Object> updateIncident(@PathVariable("sysId") String sysId, @RequestBody Map<String, Object> payload) {
-        return client.updateRecord("incident", sysId, payload);
-    }
-
-    private Map<String, Object> buildLifecycleBundle(String sysId) {
-        Map<String, Object> incident = client.getRecord("incident", sysId, true);
-        List<Map<String, Object>> notes = client.queryRecords(
-                "sys_journal_field",
-                "element_id=" + sysId + "^elementINwork_notes,comments^ORDERBYDESCsys_created_on",
-                50,
-                true);
-        List<Map<String, Object>> flows = client.queryRecords(
-                "sys_flow_context",
-                "source_record=" + sysId + "^ORDERBYDESCsys_created_on",
-                10,
-                true);
-        Map<String, Object> bundle = new HashMap<>();
-        bundle.put("incident", incident);
-        bundle.put("journal", notes);
-        bundle.put("flowExecutions", flows);
-        return bundle;
+    public Map<String, Object> updateIncident(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable("sysId") String sysId,
+            @RequestBody Map<String, Object> payload) {
+        Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        return client.invokeUnifiedItsmWrite("PATCH", "/incidents/" + sysId, payload, verified.getTokenValue());
     }
 
     private void waitForFlowCompletion(String sysId, String flowId) {
@@ -193,6 +223,15 @@ public class IncidentProxyController {
                 }
             }
         }
+    }
+
+    private static String extractValue(Object raw) {
+        if (raw == null) return "";
+        if (raw instanceof Map<?, ?> map) {
+            Object val = map.get("value");
+            return val != null ? String.valueOf(val).trim() : "";
+        }
+        return String.valueOf(raw).trim();
     }
 
     private static String stringValue(Object raw) {

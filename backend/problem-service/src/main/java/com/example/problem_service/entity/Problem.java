@@ -58,6 +58,8 @@ public class Problem {
     private String resolution;
 
     private String createdBy;
+    private String createdByUserId;
+    private String servicenowSysId;
 
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
@@ -248,5 +250,21 @@ public class Problem {
 
     public void setUpdatedAt(LocalDateTime v) {
         updatedAt = v;
+    }
+
+    public String getCreatedByUserId() {
+        return createdByUserId;
+    }
+
+    public void setCreatedByUserId(String v) {
+        createdByUserId = v;
+    }
+
+    public String getServicenowSysId() {
+        return servicenowSysId;
+    }
+
+    public void setServicenowSysId(String v) {
+        servicenowSysId = v;
     }
 }

@@ -106,11 +106,7 @@ class LocalRequestServiceImpl implements LocalRequestService {
 
     @Override
     public Page<RequestDetailsResponse> list(String actor, boolean isAdmin, boolean isManager, Pageable pageable) {
-        if (isAdmin) {
-            return requests.findByServiceNameNotOrRequesterIdOrRequestedForIdOrApproverIdOrderByCreatedAtDesc(
-                    "People support", actor, actor, actor, pageable).map(this::toResponse);
-        }
-        if (isManager) {
+        if (isManager || isAdmin) {
             List<String> subordinates = authClient.getSubordinateIds(actor);
             if (!subordinates.isEmpty()) {
                 List<String> scopedActors = new ArrayList<>(subordinates);
@@ -470,8 +466,7 @@ class LocalRequestServiceImpl implements LocalRequestService {
         if ("People support".equals(r.getServiceName())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Confidential People support request access is restricted");
         }
-        if (isAdmin) return;
-        if (isManager && (authClient.isSubordinate(actor, r.getRequestedForId()) || authClient.isSubordinate(actor, r.getRequesterId()))) {
+        if ((isManager || isAdmin) && (authClient.isSubordinate(actor, r.getRequestedForId()) || authClient.isSubordinate(actor, r.getRequesterId()))) {
             return;
         }
         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Access denied to request record");

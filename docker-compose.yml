@@ -101,6 +101,9 @@ services:
       SERVICENOW_TOKEN_URI: ${SERVICENOW_TOKEN_URI:?Set SERVICENOW_TOKEN_URI in your local environment}
       SERVICENOW_USERNAME: ${SERVICENOW_USERNAME:?Set SERVICENOW_USERNAME in your local environment}
       SERVICENOW_PASSWORD: ${SERVICENOW_PASSWORD:?Set SERVICENOW_PASSWORD in your local environment}
+      JWT_SIGNING_SECRET: ${JWT_SIGNING_SECRET:-lrsOqxVRR53Tv6VUOZ4ZRW4G4mI5FlU0ODDQUvua6o-lcBbdH_2zuzTbzhg5mDik}
+      JWT_ISSUER_URI: ${JWT_ISSUER_URI:-northstar-auth}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-northstar-portal}
     depends_on:
       service-registry:
         condition: service_started
@@ -271,7 +274,7 @@ services:
       MYSQL_PASSWORD: root
       DB_USERNAME: root
       DB_PASSWORD: root
-      OPEN_ACCESS: "true"
+      OPEN_ACCESS: "false"
       EUREKA_URL: http://service-registry:8761/eureka/
       EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
       JWT_SIGNING_SECRET: lrsOqxVRR53Tv6VUOZ4ZRW4G4mI5FlU0ODDQUvua6o-lcBbdH_2zuzTbzhg5mDik

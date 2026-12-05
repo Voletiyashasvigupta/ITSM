@@ -1,8 +1,11 @@
 package com.example.problem_service.controller;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 import jakarta.validation.Valid;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 
 import com.example.problem_service.service.ProblemService;
 import com.example.problem_service.entity.Problem;
@@ -47,6 +50,9 @@ public class ProblemController {
     @PostMapping
     public Problem create(@Valid @RequestBody Problem p, Authentication a) {
         p.setCreatedBy(a.getName());
+        if (a.getDetails() instanceof String sub && !sub.isBlank()) {
+            p.setCreatedByUserId(sub);
+        }
         if (p.getStatus() == null || p.getStatus().isBlank()) {
             p.setStatus("OPEN");
         }
@@ -54,34 +60,50 @@ public class ProblemController {
     }
 
     /**
-     * Lists all problems registered in the system.
-     *
-     * <p><b>Purpose:</b> Problem directory and queue overview.
-     *
-     * <p><b>Downstream / Workflow:</b> Calls {@link ProblemService#getAllProblems()}.
-     *
-     * @param a Authentication principal.
-     * @return List of Problem entities.
+     * Lists problems visible to the caller: managers/ITIL see all problems; employees see their own.
      */
     @GetMapping
     public List<Problem> list(Authentication a) {
-        return service.getAllProblems();
+        if (isSupportOrManager(a)) {
+            return service.getAllProblems();
+        }
+        return service.getProblemsByCreator(a.getName());
     }
 
     /**
-     * Retrieves a single problem record by numeric ID.
-     *
-     * <p><b>Purpose:</b> Fetches detailed problem record.
-     *
-     * <p><b>Downstream / Workflow:</b> Calls {@link ProblemService#getProblemById(Long)}.
-     *
-     * @param id Numeric problem ID.
-     * @param a Authentication principal.
-     * @return Problem entity.
+     * Retrieves a single problem record by numeric ID, enforcing ownership for non-manager users.
      */
     @GetMapping("/{id}")
     public Problem get(@PathVariable Long id, Authentication a) {
-        return service.getProblemById(id);
+        Problem problem = service.getProblemById(id);
+        if (!isSupportOrManager(a) && !isOwner(problem, a)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You can only view problems you created");
+        }
+        return problem;
+    }
+
+    private static boolean isSupportOrManager(Authentication a) {
+        if (a == null) return false;
+        for (GrantedAuthority ga : a.getAuthorities()) {
+            String role = ga.getAuthority();
+            if ("ROLE_ADMIN".equals(role)
+                    || "ROLE_MANAGER_ADMIN".equals(role)
+                    || "ROLE_MANAGER".equals(role)
+                    || "ROLE_PROBLEM_MANAGER".equals(role)
+                    || "ROLE_PROBLEM_ANALYST".equals(role)
+                    || "ROLE_TECHNICAL_SUPPORT_ENGINEER".equals(role)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isOwner(Problem p, Authentication a) {
+        if (a == null || p == null) return false;
+        if (p.getCreatedBy() != null && p.getCreatedBy().equalsIgnoreCase(a.getName())) {
+            return true;
+        }
+        return a.getDetails() instanceof String sub && p.getCreatedByUserId() != null && p.getCreatedByUserId().equals(sub);
     }
 
     /**

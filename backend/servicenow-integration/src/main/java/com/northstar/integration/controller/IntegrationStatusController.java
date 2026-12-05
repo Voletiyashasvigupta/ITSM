@@ -40,11 +40,15 @@ public class IntegrationStatusController {
     }
 
     /**
-     * Aggregates live KPI statistics directly from ServiceNow Table API for Incidents, Requests, Changes, and Problems.
+     * Aggregates live KPI statistics from ServiceNow scoped to the caller's JWT and ACL visibility.
      */
+    @SuppressWarnings("unchecked")
     @GetMapping("/dashboard/stats")
-    public Map<String, Object> dashboardStats() {
-        return client.getLiveDashboardStats();
+    public Map<String, Object> dashboardStats(
+            @org.springframework.security.core.annotation.AuthenticationPrincipal org.springframework.security.oauth2.jwt.Jwt jwt) {
+        com.northstar.integration.security.JwtIdentityHelper.requireJwt(jwt);
+        Object res = client.invokeUnifiedItsmGet("/stats", jwt.getTokenValue());
+        return res instanceof Map<?, ?> map ? (Map<String, Object>) map : client.getLiveDashboardStats();
     }
 
     /**

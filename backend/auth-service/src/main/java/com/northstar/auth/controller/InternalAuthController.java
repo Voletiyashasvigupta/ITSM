@@ -44,7 +44,9 @@ public class InternalAuthController {
                 user.getManagerName(),
                 user.getOrgGroup(),
                 user.isActive(),
-                user.getCreatedAt());
+                user.getCreatedAt(),
+                user.getServicenowSysId(),
+                user.getServicenowSyncStatus());
     }
 
     /**

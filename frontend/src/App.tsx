@@ -813,19 +813,25 @@ export default function App() {
         const reqList = await snRequestsRes.json()
         if (Array.isArray(reqList) && reqList.length > 0) {
           for (const r of reqList) {
-            if (!mappedRequests.some((mr) => mr.id === r.number || mr.serviceNowNumber === r.number || mr.serviceNowSysId === r.sys_id)) {
+            const rNum = snDisp(r.number) || snVal(r.number)
+            const rSysId = snVal(r.sys_id)
+            const rStage = snDisp(r.stage) || snVal(r.stage)
+            const rState = snVal(r.state)
+            const rCreated = snVal(r.sys_created_on)
+            const rReqFor = snDisp(r.requested_for) || snVal(r.requested_for) || 'Employee'
+            if (!mappedRequests.some((mr) => mr.id === rNum || mr.serviceNowNumber === rNum || mr.serviceNowSysId === rSysId)) {
               mappedRequests.push({
-                serviceNowSysId: r.sys_id,
-                id: r.number,
-                title: r.short_description || 'Service Catalog Request',
+                serviceNowSysId: rSysId,
+                id: rNum,
+                title: snDisp(r.short_description) || snVal(r.short_description) || 'Service Catalog Request',
                 category: 'Service request',
-                status: r.stage ? r.stage.replaceAll('_', ' ') : (r.state === '3' ? 'Completed' : 'In fulfillment'),
-                date: new Date(r.sys_created_on || Date.now()).toLocaleDateString(),
-                createdAt: r.sys_created_on,
+                status: rStage ? rStage.replaceAll('_', ' ') : (rState === '3' ? 'Completed' : 'In fulfillment'),
+                date: new Date(rCreated || Date.now()).toLocaleDateString(),
+                createdAt: rCreated,
                 color: 'amber',
-                description: r.description || '',
-                requesterId: typeof r.requested_for === 'object' ? r.requested_for?.display_value : (r.requested_for || 'Employee'),
-                serviceNowRitmNumber: r.number,
+                description: snDisp(r.description) || snVal(r.description) || '',
+                requesterId: rReqFor,
+                serviceNowRitmNumber: rNum,
               })
             }
           }
@@ -840,7 +846,24 @@ export default function App() {
       if (snChangesRes && snChangesRes.ok) {
         const chgList = await snChangesRes.json()
         if (Array.isArray(chgList)) {
-          setChangesList(chgList)
+          setChangesList(chgList.map((c: any) => ({
+            ...c,
+            id: snVal(c.sys_id) || snVal(c.id),
+            sys_id: snVal(c.sys_id) || snVal(c.id),
+            number: snDisp(c.number) || snVal(c.number),
+            short_description: snDisp(c.short_description) || snVal(c.short_description),
+            description: snDisp(c.description) || snVal(c.description),
+            type: snDisp(c.type) || snVal(c.type),
+            state: snVal(c.state) || snDisp(c.state),
+            approval: snDisp(c.approval) || snVal(c.approval),
+            u_cab_status: snDisp(c.u_cab_status) || snVal(c.u_cab_status),
+            risk: snDisp(c.risk) || snVal(c.risk),
+            priority: snDisp(c.priority) || snVal(c.priority),
+            justification: snDisp(c.justification) || snVal(c.justification),
+            start_date: snDisp(c.start_date) || snVal(c.start_date),
+            end_date: snDisp(c.end_date) || snVal(c.end_date),
+            sys_created_on: snVal(c.sys_created_on),
+          })))
           setChangesCount(chgList.length)
         }
       }
@@ -944,9 +967,15 @@ export default function App() {
         throw new Error(err.message || 'Failed to submit Change Request to ServiceNow')
       }
       const data = await res.json()
-      setToast(`Change Request ${data.number || 'RFC'} successfully created in ServiceNow!`)
+      const normalized = {
+        ...data,
+        sys_id: snVal(data.sys_id) || snVal(data.id),
+        id: snVal(data.sys_id) || snVal(data.id),
+        number: snDisp(data.number) || snVal(data.number),
+      }
+      setToast(`Change Request ${normalized.number || 'RFC'} successfully created in ServiceNow!`)
       await loadWorkspace()
-      return data
+      return normalized
     } catch (err: any) {
       setToast(err.message || 'Failed to submit Change Request.')
       throw err
@@ -1273,10 +1302,9 @@ export default function App() {
         body: JSON.stringify({
           short_description: service,
           description: details,
-          requested_for: user?.servicenowSysId || user?.username || user?.email || '',
-          opened_by: user?.servicenowSysId || user?.username || user?.email || '',
           special_instructions: `Approver: ${approverName}`,
           variables: requestFields,
+          ...(requestFields.catalogItemSysId ? { cat_item: requestFields.catalogItemSysId } : {}),
         }),
       }).catch(() => null)
 
@@ -1442,12 +1470,12 @@ export default function App() {
         body: JSON.stringify({
           short_description: incidentForm.shortDescription || 'Incident',
           description: fullDescription,
-          caller_id: incidentForm.caller || user?.fullName || user?.email || 'Employee',
           category: incidentForm.category || 'Software',
           impact: incidentForm.impact || '3 - Low',
           urgency: incidentForm.urgency || '3 - Low',
           priority: incidentForm.priority?.includes('1') ? '1' : incidentForm.priority?.includes('2') ? '2' : '3',
           assignment_group: routedGroupId,
+          ...(isManagerAdmin && incidentForm.caller ? { caller_id: incidentForm.caller } : {}),
           ...(duplicate?.externalId || duplicate?.id ? { parent: duplicate.externalId || duplicate.id } : {}),
           ...(isMajorIncident ? { work_notes: '[AUTO-ESCALATION] P1 major incident detected. Routed to Incident Management for immediate response.' } : {}),
         }),
