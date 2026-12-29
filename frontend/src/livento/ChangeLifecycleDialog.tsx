@@ -116,7 +116,12 @@ export const ChangeLifecycleDialog: React.FC<ChangeLifecycleDialogProps> = ({
 
       const typeVal = snVal(data.change?.type).toLowerCase()
       const stateVal = snVal(data.change?.state)
-      const approversCount = Array.isArray(data.approvers) ? data.approvers.length : 0
+      const approversList = Array.isArray(data.approvals)
+        ? data.approvals
+        : Array.isArray(data.approvers)
+          ? data.approvers
+          : []
+      const approversCount = approversList.length
       const needsWait = (typeVal === 'normal' || typeVal === 'emergency') && stateVal === '-5' && approversCount === 0
 
       if (needsWait) {
@@ -126,7 +131,12 @@ export const ChangeLifecycleDialog: React.FC<ChangeLifecycleDialogProps> = ({
           tries += 1
           const next = await fetchLifecycle(true)
           if (cancelled) return
-          const nextApprovers = Array.isArray(next?.approvers) ? next.approvers.length : 0
+          const nextApproversList = Array.isArray(next?.approvals)
+            ? next.approvals
+            : Array.isArray(next?.approvers)
+              ? next.approvers
+              : []
+          const nextApprovers = nextApproversList.length
           const nextState = snVal(next?.change?.state)
           if (nextApprovers > 0 || nextState !== '-5') {
             onUpdatedRef.current()
@@ -146,8 +156,16 @@ export const ChangeLifecycleDialog: React.FC<ChangeLifecycleDialogProps> = ({
   }, [open, changeSysId, fetchLifecycle])
 
   const change = lifecycle?.change
-  const approvers: any[] = Array.isArray(lifecycle?.approvers) ? lifecycle.approvers : []
-  const workNotes: any[] = Array.isArray(lifecycle?.workNotes) ? lifecycle.workNotes : []
+  const approvers: any[] = Array.isArray(lifecycle?.approvals)
+    ? lifecycle.approvals
+    : Array.isArray(lifecycle?.approvers)
+      ? lifecycle.approvers
+      : []
+  const workNotes: any[] = Array.isArray(lifecycle?.journal)
+    ? lifecycle.journal
+    : Array.isArray(lifecycle?.workNotes)
+      ? lifecycle.workNotes
+      : []
   const flows: any[] = Array.isArray(lifecycle?.flowExecutions) ? lifecycle.flowExecutions : []
 
   const chgNumber = snDisp(change?.number) || initialNumber || 'Change Request'
@@ -179,7 +197,7 @@ export const ChangeLifecycleDialog: React.FC<ChangeLifecycleDialogProps> = ({
   )
   const approvalValLower = snVal(change?.approval).toLowerCase()
   const cabStatusLower = cabStatus.toLowerCase()
-  const isCabApproved = approvalValLower === 'approved' && cabStatusLower === 'approved'
+  const isCabApproved = cabStatusLower === 'approved' || approvalValLower === 'approved'
   const isCabRejected = approvalValLower === 'rejected' || cabStatusLower === 'rejected'
   const myRequestedApproval = isDesignatedCabApprover
     ? requestedApprovals.find((a) => {
@@ -432,7 +450,33 @@ export const ChangeLifecycleDialog: React.FC<ChangeLifecycleDialogProps> = ({
 
                 {isAdminUser && (
                   <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    {isCabApproved && (stateVal === '-5' || stateVal === '-4' || stateVal === '-3') && (
+                    {isCabApproved && stateVal === '-5' && (
+                      <button
+                        type="button"
+                        disabled={!!busyAction}
+                        onClick={() => void handleTransition('-4', { workNotes: workNoteText.trim() || '[NORTHSTAR] Moved to Assess from Northstar portal.' })}
+                        className="livento-pill-btn active"
+                        style={{ padding: '0.45rem 0.9rem', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                      >
+                        <PublishedWithChangesRounded sx={{ fontSize: 16 }} />
+                        Move to Assess
+                      </button>
+                    )}
+
+                    {isCabApproved && stateVal === '-4' && (
+                      <button
+                        type="button"
+                        disabled={!!busyAction}
+                        onClick={() => void handleTransition('-3', { workNotes: workNoteText.trim() || '[NORTHSTAR] Moved to Authorize from Northstar portal.' })}
+                        className="livento-pill-btn active"
+                        style={{ padding: '0.45rem 0.9rem', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}
+                      >
+                        <PublishedWithChangesRounded sx={{ fontSize: 16 }} />
+                        Move to Authorize
+                      </button>
+                    )}
+
+                    {isCabApproved && stateVal === '-3' && (
                       <button
                         type="button"
                         disabled={!!busyAction}

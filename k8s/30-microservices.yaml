@@ -59,6 +59,11 @@ spec:
                 secretKeyRef:
                   name: itsm-secrets
                   key: SERVICENOW_PASSWORD
+            - name: JWT_SIGNING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: itsm-secrets
+                  key: JWT_SIGNING_SECRET
           startupProbe:
             httpGet:
               path: /actuator/health

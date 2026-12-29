@@ -595,6 +595,15 @@ NorthstarItsmApiHelper.prototype = {
         app.setValue('state', decision);
         if (comments) app.comments = comments;
         if (!app.update()) return this.sendError(response, 400, 'Approval update rejected.');
+        if (decision === 'approved') {
+            var chgAdv = new GlideRecordSecure('change_request');
+            if (chgAdv.get(sysId) && String(chgAdv.getValue('state') || '') !== '3' && String(chgAdv.getValue('state') || '') !== '4') {
+                chgAdv.setValue('u_cab_status', 'Approved');
+                chgAdv.setValue('approval', 'approved');
+                chgAdv.setValue('state', '-2');
+                chgAdv.update();
+            }
+        }
         app.get(approvalSysId);
         this.sendResult(response, this.toMap(app, ['approver','state','comments','sys_updated_on'], true));
     },
@@ -618,14 +627,13 @@ NorthstarItsmApiHelper.prototype = {
         if (!auth.isAdmin) {
             return this.sendError(response, 403, 'Only administrator roles can transition Change Request state.');
         }
-        if (['-2','-1','0','3','4'].indexOf(target) === -1) {
+        if (['-4','-3','-2','-1','0','3','4'].indexOf(target) === -1) {
             return this.sendError(response, 400, 'Unsupported targetState: ' + target);
         }
-        if (['-2','-1','0','3'].indexOf(target) !== -1) {
-            var appVal = String(gr.getValue('approval') || '').toLowerCase();
+        if (['-4','-3','-2','-1','0','3'].indexOf(target) !== -1) {
             var cabVal = String(gr.getValue('u_cab_status') || '').toLowerCase();
-            if (appVal !== 'approved' || cabVal !== 'approved') {
-                return this.sendError(response, 403, 'Both approval and u_cab_status must be Approved before advancing Change Request.');
+            if (cabVal !== 'approved') {
+                return this.sendError(response, 403, 'u_cab_status must be Approved before advancing Change Request.');
             }
         }
         gr.setValue('state', target);

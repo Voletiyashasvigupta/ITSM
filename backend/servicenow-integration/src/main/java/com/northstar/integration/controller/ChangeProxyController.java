@@ -30,9 +30,9 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/integration/changes")
 public class ChangeProxyController {
     private static final Set<String> VALID_DECISIONS = Set.of("approved", "rejected");
-    private static final Set<String> VALID_TRANSITION_STATES = Set.of("-2", "-1", "0", "3", "4");
+    private static final Set<String> VALID_TRANSITION_STATES = Set.of("-4", "-3", "-2", "-1", "0", "3", "4");
     private static final Set<String> DESIGNATED_CAB_USERS = Set.of("sanchit", "sravanthi");
-    private static final Set<String> POST_CAB_STATES = Set.of("-2", "-1", "0", "3");
+    private static final Set<String> POST_CAB_STATES = Set.of("-4", "-3", "-2", "-1", "0", "3");
     private static final Set<String> CREATE_ALLOWED_ROLES = Set.of(
             "MANAGER", "MANAGER_ADMIN", "ADMIN", "CHANGE_MANAGER", "ITSM_MANAGER");
     private static final Set<String> ADMIN_TRANSITION_ROLES = Set.of("ADMIN", "MANAGER_ADMIN");
@@ -210,12 +210,11 @@ public class ChangeProxyController {
             }
             if (POST_CAB_STATES.contains(targetState)) {
                 Map<String, Object> current = getChange(verified, sysId);
-                String approvalVal = snFieldValue(current.get("approval"));
                 String cabStatusVal = snFieldValue(current.get("u_cab_status"));
-                if (!"approved".equalsIgnoreCase(approvalVal) || !"approved".equalsIgnoreCase(cabStatusVal)) {
+                if (!"approved".equalsIgnoreCase(cabStatusVal)) {
                     throw new ResponseStatusException(
                             HttpStatus.FORBIDDEN,
-                            "Awaiting CAB approval: both approval and u_cab_status must be Approved before Schedule, Implement, Review, or Close.");
+                            "Awaiting CAB approval: u_cab_status must be Approved before advancing Change Request.");
                 }
             }
             if ("3".equals(targetState) && stringValue(payload.get("closeNotes")).isBlank()) {
