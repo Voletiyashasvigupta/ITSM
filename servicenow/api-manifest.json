@@ -1,0 +1,104 @@
+{
+  "instance": "https://dev530722.service-now.com",
+  "capturedAt": "2026-12-29",
+  "vendorNamespace": "2363127",
+  "security": {
+    "restEndpointAcl": {
+      "name": "Northstar Scripted REST Access",
+      "sys_id": "a56899cc832d1b5001e0b9c6feaad33c",
+      "type": "REST_Endpoint",
+      "operation": "execute",
+      "admin_overrides": false,
+      "roles": [
+        { "name": "snc_platform_rest_api_access", "sys_id": "408934d18733320025fbd1a936cb0b88" },
+        { "name": "itil", "sys_id": "282bf1fac6112285017366cb5f867469" }
+      ]
+    },
+    "systemProperties": [
+      { "name": "northstar.jwt.issuer", "sys_id": "09e7dd4c832d1b5001e0b9c6feaad3f0", "type": "string", "value": "northstar-auth", "is_private": false },
+      { "name": "northstar.jwt.audience", "sys_id": "02f71d8c832d1b5001e0b9c6feaad34f", "type": "string", "value": "northstar-portal", "is_private": false },
+      { "name": "northstar.jwt.secret", "sys_id": "cf085d8c832d1b5001e0b9c6feaad3cb", "type": "password", "value": "<REDACTED - set manually as private admin property>", "is_private": true, "read_roles": "admin", "write_roles": "admin" }
+    ]
+  },
+  "scriptIncludes": [
+    { "name": "NorthstarJwtVerifier", "sys_id": "96c85500836d1b5001e0b9c6feaad3ac", "file": "script-includes/NorthstarJwtVerifier.js", "scope": "global", "access": "package_private", "client_callable": false },
+    { "name": "NorthstarItsmApiHelper", "sys_id": "34195900836d1b5001e0b9c6feaad37f", "file": "script-includes/NorthstarItsmApiHelper.js", "scope": "global", "access": "package_private", "client_callable": false }
+  ],
+  "scriptedRestApis": [
+    {
+      "name": "Northstar Unified ITSM API",
+      "service_id": "northstar_itsm",
+      "sys_id": "3e495100836d1b5001e0b9c6feaad3a7",
+      "base_uri": "/api/2363127/northstar_itsm",
+      "enforce_acl": "a56899cc832d1b5001e0b9c6feaad33c",
+      "operations": [
+        { "method": "GET", "path": "/stats", "sys_id": "21895180836d1b5001e0b9c6feaad351" },
+        { "method": "GET", "path": "/requests", "sys_id": "3c5ad1cc832d1b5001e0b9c6feaad39e" },
+        { "method": "POST", "path": "/requests", "sys_id": "1f6addc0836d1b5001e0b9c6feaad384" },
+        { "method": "GET", "path": "/requests/{sysId}", "sys_id": "869a5104836d1b5001e0b9c6feaad3ea" },
+        { "method": "PATCH", "path": "/requests/{sysId}", "sys_id": "6aaad504836d1b5001e0b9c6feaad324" },
+        { "method": "GET", "path": "/incidents", "sys_id": "afca1904836d1b5001e0b9c6feaad3c7" },
+        { "method": "POST", "path": "/incidents", "sys_id": "59ea9d04836d1b5001e0b9c6feaad36b" },
+        { "method": "GET", "path": "/incidents/{sysId}", "sys_id": "340b1144836d1b5001e0b9c6feaad3bc" },
+        { "method": "GET", "path": "/incidents/{sysId}/lifecycle", "sys_id": "951b55c0836d1b5001e0b9c6feaad34c" },
+        { "method": "POST", "path": "/incidents/{sysId}/comments", "sys_id": "183b1944836d1b5001e0b9c6feaad31e" },
+        { "method": "POST", "path": "/incidents/{sysId}/transition", "sys_id": "c34bd944836d1b5001e0b9c6feaad343" },
+        { "method": "PATCH", "path": "/incidents/{sysId}", "sys_id": "0e6b9980836d1b5001e0b9c6feaad3a9" },
+        { "method": "GET", "path": "/problems", "sys_id": "9c8b9d80836d1b5001e0b9c6feaad363" },
+        { "method": "POST", "path": "/problems", "sys_id": "e39b1584836d1b5001e0b9c6feaad3e2" },
+        { "method": "GET", "path": "/problems/{sysId}", "sys_id": "a4bb1984836d1b5001e0b9c6feaad318" },
+        { "method": "GET", "path": "/problems/{sysId}/lifecycle", "sys_id": "5fcb1d84836d1b5001e0b9c6feaad30f" },
+        { "method": "POST", "path": "/problems/{sysId}/comments", "sys_id": "1febdd84836d1b5001e0b9c6feaad37e" },
+        { "method": "POST", "path": "/problems/{sysId}/link-incident", "sys_id": "b60c51c4836d1b5001e0b9c6feaad3f4" },
+        { "method": "GET", "path": "/changes", "sys_id": "af1c55c4836d1b5001e0b9c6feaad3ae" },
+        { "method": "POST", "path": "/changes", "sys_id": "1d3c19c4836d1b5001e0b9c6feaad38b" },
+        { "method": "GET", "path": "/changes/{sysId}", "sys_id": "105cd9c4836d1b5001e0b9c6feaad38e" },
+        { "method": "GET", "path": "/changes/{sysId}/lifecycle", "sys_id": "036c1dc4836d1b5001e0b9c6feaad359" },
+        { "method": "PATCH", "path": "/changes/{sysId}", "sys_id": "688c9108836d1b5001e0b9c6feaad38d" },
+        { "method": "POST", "path": "/changes/{sysId}/approvals/{approvalSysId}/decision", "sys_id": "c6ac9508836d1b5001e0b9c6feaad3d6" },
+        { "method": "POST", "path": "/changes/{sysId}/transition", "sys_id": "9bccd908836d1b5001e0b9c6feaad38e" }
+      ]
+    },
+    {
+      "name": "Northstar Problem Lifecycle API",
+      "service_id": "northstar_problem",
+      "sys_id": "51f91540836d1b5001e0b9c6feaad3e2",
+      "base_uri": "/api/2363127/northstar_problem",
+      "enforce_acl": "a56899cc832d1b5001e0b9c6feaad33c",
+      "operations": [
+        { "method": "POST", "path": "/{sysId}/transition", "sys_id": "3b2a95c0836d1b5001e0b9c6feaad3cf" }
+      ]
+    }
+  ],
+  "flows": [
+    { "number": 1, "name": "Northstar - Service Catalog Request Fulfillment", "sys_id": "ab8e4efb8355d75001e0b9c6feaad3b2" },
+    { "number": 2, "name": "Northstar - Automated Incident Triage & Routing", "sys_id": "4d7481fb831d975001e0b9c6feaad34c" },
+    { "number": 3, "name": "Auto-Close Resolved Incident", "sys_id": "fecb5db783dd975001e0b9c6feaad3f6" },
+    { "number": 4, "name": "Auto-Create & Link Problem", "sys_id": "b6a8c1f3835d975001e0b9c6feaad3bd" },
+    { "number": 5, "name": "Northstar - Problem Investigation & Root Cause", "sys_id": "c09e453f835d975001e0b9c6feaad34b" },
+    { "number": 6, "name": "Auto-Resolve Incidents from Fixed Problem", "sys_id": "63ff0df3839d975001e0b9c6feaad30d" },
+    { "number": 7, "name": "Create Normal Change from Problem Fix", "sys_id": "0cc449fb831d975001e0b9c6feaad3b1" },
+    { "number": 8, "name": "Northstar - Change Request CAB Approval Workflow", "sys_id": "51f941f3835d975001e0b9c6feaad34d" }
+  ],
+  "groups": {
+    "Service Desk Tier 1": "3b2ae4778359975001e0b9c6feaad3c4",
+    "Identity & Access Admin": "f13a28778359975001e0b9c6feaad35d",
+    "Network Operations Lead": "533ae0778359975001e0b9c6feaad34a",
+    "Hardware Support Specialist": "3aca68b78359975001e0b9c6feaad35c",
+    "Core Banking DBA": "beca68b78359975001e0b9c6feaad35f",
+    "CAB Approval": "b85d44954a3623120004689b2d5dd60a",
+    "Problem Analyzers": "0c4e7b573b331300ad3cc9bb34efc461"
+  },
+  "changeModels": {
+    "Standard": "e55d0bfec343101035ae3f52c1d3ae49",
+    "Normal": "007c4001c343101035ae3f52c1d3aeb2",
+    "Emergency": "62d10fa1c303101035ae3f52c1d3aec1"
+  },
+  "customFields": [
+    { "table": "change_request", "element": "u_cab_status", "sys_id": "d513a8f78319975001e0b9c6feaad3a4" },
+    { "table": "incident", "element": "u_problem_id", "sys_id": "a6d2e0f78319975001e0b9c6feaad351" }
+  ],
+  "businessRules": [
+    { "name": "Northstar Sync Approval to Stage", "table": "sc_req_item", "sys_id": "1bc1e0778319975001e0b9c6feaad379", "when": "before", "active": true }
+  ]
+}
