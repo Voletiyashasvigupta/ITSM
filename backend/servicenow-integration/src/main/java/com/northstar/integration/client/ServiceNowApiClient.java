@@ -353,12 +353,17 @@ public class ServiceNowApiClient {
         requireConfiguration();
         try {
             String authHeader = buildAuthorizationHeader();
+            java.net.URI requestUri = org.springframework.web.util.UriComponentsBuilder
+                    .fromUriString(properties.baseUrl())
+                    .path("/api/now/table/" + table)
+                    .queryParam("sysparm_limit", limit)
+                    .queryParam("sysparm_fields", "sys_id,number,correlation_id,short_description,description,user_name,email,employee_number,user,group")
+                    .queryParam("sysparm_query", query)
+                    .build()
+                    .encode()
+                    .toUri();
             Map<String, Object> body = restClient.get()
-                    .uri(uri -> uri.path("/api/now/table/" + table)
-                            .queryParam("sysparm_limit", limit)
-                            .queryParam("sysparm_fields", "sys_id,number,correlation_id,short_description,description,user_name,email,employee_number,user,group")
-                            .queryParam("sysparm_query", query)
-                            .build())
+                    .uri(requestUri)
                     .headers(headers -> headers.set("Authorization", authHeader))
                     .retrieve()
                     .body(new ParameterizedTypeReference<Map<String, Object>>() {});

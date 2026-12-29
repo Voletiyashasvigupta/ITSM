@@ -117,7 +117,7 @@ class ServiceNowApiClientTest {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
 
-        server.expect(requestTo(startsWith("/api/now/table/incident")))
+        server.expect(requestTo(startsWith("https://dev426011.service-now.com/api/now/table/incident")))
                 .andExpect(method(HttpMethod.GET))
                 .andExpect(queryParam("sysparm_limit", "2"))
                 .andRespond(withSuccess("{\"result\":[{\"sys_id\":\"inc-sys-42\",\"number\":\"INC0010042\"}]}", MediaType.APPLICATION_JSON));
@@ -135,7 +135,7 @@ class ServiceNowApiClientTest {
     void createIncidentInUnifiedItsm_existingCorrelationIdReadsBackAsCallerWithoutPosting() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-        server.expect(requestTo(startsWith("/api/now/table/incident")))
+        server.expect(requestTo(startsWith("https://dev426011.service-now.com/api/now/table/incident")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("{\"result\":[{\"sys_id\":\"inc-sys-42\",\"correlation_id\":\"corr-42\"}]}",
                         MediaType.APPLICATION_JSON));
@@ -175,10 +175,10 @@ class ServiceNowApiClientTest {
     void createProblem_requiresCallerAuthorizedReadBackAfterScriptedWrite() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-        server.expect(requestTo(startsWith("/api/now/table/problem")))
+        server.expect(requestTo(startsWith("https://dev426011.service-now.com/api/now/table/problem")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("{\"result\":[]}", MediaType.APPLICATION_JSON));
-        server.expect(requestTo(startsWith("/api/now/table/problem")))
+        server.expect(requestTo(startsWith("https://dev426011.service-now.com/api/now/table/problem")))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess("{\"result\":[]}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://dev426011.service-now.com/api/test/northstar_itsm/problems"))
@@ -226,9 +226,9 @@ class ServiceNowApiClientTest {
     private static void expectNoDuplicateThenScriptedChange(MockRestServiceServer server,
             String title, String type, String number, String sysId, boolean standard) {
         String correlation = standard ? "northstar-change-100" : "northstar-change-99";
-        server.expect(requestTo(startsWith("/api/now/table/change_request")))
+        server.expect(requestTo(startsWith("https://dev426011.service-now.com/api/now/table/change_request")))
                 .andExpect(method(HttpMethod.GET)).andRespond(withSuccess("{\"result\":[]}", MediaType.APPLICATION_JSON));
-        server.expect(requestTo(startsWith("/api/now/table/change_request")))
+        server.expect(requestTo(startsWith("https://dev426011.service-now.com/api/now/table/change_request")))
                 .andExpect(method(HttpMethod.GET)).andRespond(withSuccess("{\"result\":[]}", MediaType.APPLICATION_JSON));
         server.expect(requestTo("https://dev426011.service-now.com/api/test/northstar_itsm/changes"))
                 .andExpect(method(HttpMethod.POST))

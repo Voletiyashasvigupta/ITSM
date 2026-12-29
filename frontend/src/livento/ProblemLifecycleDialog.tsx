@@ -100,7 +100,7 @@ export const ProblemLifecycleDialog: React.FC<ProblemLifecycleDialogProps> = ({
   onOpenChange,
   setToast,
 }) => {
-  const { apiFetch } = useAuth()
+  const { apiFetch, user } = useAuth()
   const [lifecycle, setLifecycle] = useState<any>(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -355,6 +355,20 @@ export const ProblemLifecycleDialog: React.FC<ProblemLifecycleDialogProps> = ({
   const autoTriaged = journal.some((j) => snDisp(j.value).includes('[AUTO-TRIAGE]')) || Boolean(snDisp(problem?.assignment_group))
   const autoChangeCreated = Boolean(rfcVal) || journal.some((j) => snDisp(j.value).includes('[AUTO-CHANGE]'))
   const autoResolvedIncs = stateVal === '106' && snVal(problem?.resolution_code) === 'fix_applied'
+  const assignedToVal = snVal(problem?.assigned_to).trim().toLowerCase()
+  const assignedToDisp = snDisp(problem?.assigned_to).trim()
+  const hasExplicitAssignee = Boolean(assignedToVal || (assignedToDisp && assignedToDisp.toLowerCase() !== 'unassigned'))
+  const currentUsername = String(user?.username || '').trim().toLowerCase()
+  const currentFullName = String(user?.fullName || '').trim().toLowerCase()
+  const currentSnSysId = String((user as any)?.serviceNowSysId || '').trim().toLowerCase()
+  const isAssignedManager = hasExplicitAssignee && Boolean(
+    (assignedToVal && currentSnSysId && assignedToVal === currentSnSysId) ||
+    (assignedToDisp && currentFullName && assignedToDisp.toLowerCase() === currentFullName) ||
+    (assignedToDisp && currentUsername && assignedToDisp.toLowerCase() === currentUsername)
+  )
+  // Allow only the assigned manager when assigned_to is set; keep MANAGER_ADMIN fallback only for Unassigned problems.
+  const canEditProblem = hasExplicitAssignee ? isAssignedManager : Boolean(isManagerAdmin)
+
   const unlinkedCandidateIncidents = availableIncidents.filter(
     (inc) => /^[0-9a-f]{32}$/i.test(String(inc.id)) && !relatedIncidents.some((r) => snVal(r.sys_id) === String(inc.id))
   )
@@ -659,7 +673,7 @@ export const ProblemLifecycleDialog: React.FC<ProblemLifecycleDialogProps> = ({
                   multiline
                   minRows={2}
                   size="small"
-                  disabled={!isManagerAdmin || busy}
+                  disabled={!canEditProblem || busy}
                   value={causeNotes}
                   onChange={(e) => setCauseNotes(e.target.value)}
                   placeholder="Root cause findings (required to auto-create Change)..."
@@ -669,7 +683,7 @@ export const ProblemLifecycleDialog: React.FC<ProblemLifecycleDialogProps> = ({
                   multiline
                   minRows={2}
                   size="small"
-                  disabled={!isManagerAdmin || busy}
+                  disabled={!canEditProblem || busy}
                   value={fixNotes}
                   onChange={(e) => setFixNotes(e.target.value)}
                   placeholder="Permanent remediation steps (copied to RFC & Incident close_notes)..."
@@ -679,14 +693,22 @@ export const ProblemLifecycleDialog: React.FC<ProblemLifecycleDialogProps> = ({
                   multiline
                   minRows={2}
                   size="small"
-                  disabled={!isManagerAdmin || busy}
+                  disabled={!canEditProblem || busy}
                   value={workaround}
                   onChange={(e) => setWorkaround(e.target.value)}
                   placeholder="Temporary mitigation steps..."
                 />
               </Box>
 
-              {isManagerAdmin && (
+              {!canEditProblem && (
+                <Alert severity="info" sx={{ borderRadius: '12px' }}>
+                  {hasExplicitAssignee
+                    ? `Read-only: only the assigned manager (${assignedToDisp || assignedToVal}) can edit investigation fields or change this Problem's state.`
+                    : 'Read-only: this Problem is unassigned; only a Manager Admin can transition it until assigned.'}
+                </Alert>
+              )}
+
+              {canEditProblem && (
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
                   {errorMsg && (
                     <Alert severity="error" sx={{ borderRadius: '12px' }}>
@@ -844,7 +866,7 @@ export const ProblemLifecycleDialog: React.FC<ProblemLifecycleDialogProps> = ({
                   Linked Incidents ({relatedIncidents.length})
                 </Typography>
 
-                {isManagerAdmin && unlinkedCandidateIncidents.length > 0 && (
+                {canEditProblem && unlinkedCandidateIncidents.length > 0 && (
                   <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
                     <FormControl size="small" sx={{ minWidth: 240 }} disabled={busy}>
                       <InputLabel>Link existing Incident</InputLabel>

@@ -983,12 +983,20 @@ export default function App() {
     }
   }
 
+  const ensureCorrelationId = (prefix: string, payload: any) => {
+    const existing = String(payload?.correlation_id || '').trim()
+    const suffix = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    return existing ? payload : { ...payload, correlation_id: `NS-${prefix}-${suffix}` }
+  }
+
   const handleNewChange = async (payload: any): Promise<any> => {
     try {
       const res = await apiFetch('/api/integration/changes', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(ensureCorrelationId('CHG', payload)),
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
@@ -1015,7 +1023,7 @@ export default function App() {
       const res = await apiFetch('/api/integration/problems', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(ensureCorrelationId('PRB', payload)),
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
@@ -1043,7 +1051,7 @@ export default function App() {
       const res = await apiFetch('/api/integration/incidents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(ensureCorrelationId('INC', payload)),
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))
@@ -1070,7 +1078,7 @@ export default function App() {
       const res = await apiFetch('/api/integration/requests', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(ensureCorrelationId('REQ', payload)),
       })
       if (!res.ok) {
         const err = await res.json().catch(() => ({}))

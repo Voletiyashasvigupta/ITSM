@@ -82,7 +82,7 @@ class ChangeProxyControllerTest {
                 .andExpect(jsonPath("$.number").value("CHG0040999"));
 
         verify(client).createChange(
-                argThat(map -> "4a3a63ce2fbc17107528118a6fa4e326".equals(map.get("assignment_group"))
+                argThat(map -> "3aca68b78359975001e0b9c6feaad35c".equals(map.get("assignment_group"))
                         && "Hardware".equals(map.get("category"))
                         && !map.containsKey("requested_by")
                         && !map.containsKey("opened_by")),

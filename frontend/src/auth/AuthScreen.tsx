@@ -275,7 +275,7 @@ export default function AuthScreen() {
 
           {/* Connection Footer Bar */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid #edf2f7', paddingTop: 16, fontSize: 11, color: '#94a3b8' }}>
-            <span>Target: <strong>dev426011.service-now.com</strong></span>
+            <span>Target: <strong>dev530722.service-now.com</strong></span>
             <span style={{ color: '#0284c7', fontWeight: 700 }}>REST API v2 · SSL TLS 1.3</span>
           </div>
         </div>
@@ -650,7 +650,7 @@ export default function AuthScreen() {
           {/* Footer Security Note */}
           <div style={{ textAlign: 'center', marginTop: 20 }}>
             <span style={{ fontSize: 11, color: '#94a3b8' }}>
-              Secured with Spring Boot IAM · Connected to ServiceNow instance dev426011
+              Secured with Spring Boot IAM · Connected to ServiceNow instance dev530722
             </span>
           </div>
         </div>

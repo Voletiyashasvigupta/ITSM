@@ -414,7 +414,7 @@ export const RequestDetailView: React.FC<RequestDetailViewProps> = ({
               <Button
                 size="small"
                 endIcon={<OpenInNewRounded sx={{ fontSize: 14 }} />}
-                href="https://dev426011.service-now.com"
+                href="https://dev530722.service-now.com"
                 target="_blank"
                 rel="noreferrer"
                 sx={{ textTransform: 'none', fontWeight: 700, color: '#0284c7', p: 0, justifyContent: 'flex-start' }}

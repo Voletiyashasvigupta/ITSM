@@ -62,6 +62,13 @@ const SERVICE_NOW_ASSET_ITEMS: Record<string, string> = {
   'Wireless Keyboard and Mouse': '729166dc47d20950f53d37d2846d434a',
 }
 
+const DEFAULT_ASSET_ITEM_VALUES: Record<string, { configuration: string; unitCost: string }> = {
+  'Standard 24-inch Monitor': { configuration: 'Standard', unitCost: '249.00' },
+  'Standard 22-inch Monitor': { configuration: 'Standard', unitCost: '189.00' },
+  'Plantronics Wideband Headset': { configuration: 'Ergonomic configuration', unitCost: '129.00' },
+  'Wireless Keyboard and Mouse': { configuration: 'Standard', unitCost: '79.00' },
+}
+
 const DEPARTMENT_LABELS: Record<string, string> = {
   IT: 'IT',
   SOFTWARE_ENGINEERING: 'Software Engineering',
@@ -130,7 +137,14 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
   const products = service.fields.find((field) => field.name === 'assetCategory')?.options ?? []
   const [cart, setCart] = useState<Array<{ id: number; product: string; configuration: string; quantity: number; unitCost: string; serviceNowItemId: string }>>([])
   const [nextCartId, setNextCartId] = useState(1)
-  const [cartDraft, setCartDraft] = useState({ product: products[0] ?? '', configuration: '', quantity: 1, unitCost: '' })
+  const initialProduct = products[0] ?? ''
+  const initialDefaults = DEFAULT_ASSET_ITEM_VALUES[initialProduct] ?? { configuration: '', unitCost: '' }
+  const [cartDraft, setCartDraft] = useState({
+    product: initialProduct,
+    configuration: initialDefaults.configuration,
+    quantity: 1,
+    unitCost: initialDefaults.unitCost,
+  })
   const cartTotal = cart.reduce((sum, item) => sum + item.quantity * (Number(item.unitCost) || 0), 0)
   // Step state: 'edit' | 'review'
   const [step, setStep] = useState<'edit' | 'review'>('edit')
@@ -421,7 +435,11 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '2fr 2fr 1fr 1fr auto' }, gap: 1.5, alignItems: 'center' }}>
                         <FormControl fullWidth size="small">
                           <InputLabel id="cart-product-label">Product</InputLabel>
-                          <Select labelId="cart-product-label" label="Product" value={cartDraft.product} onChange={(e) => setCartDraft((draft) => ({ ...draft, product: e.target.value, configuration: '' }))}>
+                          <Select labelId="cart-product-label" label="Product" value={cartDraft.product} onChange={(e) => {
+                            const nextProduct = e.target.value
+                            const nextDefaults = DEFAULT_ASSET_ITEM_VALUES[nextProduct] ?? { configuration: '', unitCost: '' }
+                            setCartDraft((draft) => ({ ...draft, product: nextProduct, configuration: nextDefaults.configuration, unitCost: nextDefaults.unitCost }))
+                          }}>
                             {products.map((product) => <MenuItem key={product} value={product}>{product}</MenuItem>)}
                           </Select>
                         </FormControl>
@@ -433,7 +451,12 @@ export const RaiseRequestForm: React.FC<RaiseRequestFormProps> = ({
                         </FormControl>
                         <TextField size="small" type="number" label="Quantity" slotProps={{ htmlInput: { min: 1, step: 1 } }} value={cartDraft.quantity} onChange={(e) => setCartDraft((draft) => ({ ...draft, quantity: Math.max(1, Number.parseInt(e.target.value, 10) || 1) }))} />
                         <TextField size="small" type="number" label="Est. unit cost (USD)" slotProps={{ htmlInput: { min: 0, step: '0.01' } }} value={cartDraft.unitCost} onChange={(e) => setCartDraft((draft) => ({ ...draft, unitCost: e.target.value }))} />
-                        <Button variant="contained" startIcon={<AddShoppingCartRounded />} disabled={!cartDraft.product || !cartDraft.configuration || !SERVICE_NOW_ASSET_ITEMS[cartDraft.product] || cartDraft.unitCost === '' || Number(cartDraft.unitCost) < 0} onClick={() => { setCart((items) => [...items, { ...cartDraft, id: nextCartId, serviceNowItemId: SERVICE_NOW_ASSET_ITEMS[cartDraft.product] }]); setNextCartId((id) => id + 1); setCartDraft((draft) => ({ ...draft, configuration: '', quantity: 1, unitCost: '' })) }}>Add item</Button>
+                        <Button variant="contained" startIcon={<AddShoppingCartRounded />} disabled={!cartDraft.product || !cartDraft.configuration || !SERVICE_NOW_ASSET_ITEMS[cartDraft.product] || cartDraft.unitCost === '' || Number(cartDraft.unitCost) < 0} onClick={() => {
+                          setCart((items) => [...items, { ...cartDraft, id: nextCartId, serviceNowItemId: SERVICE_NOW_ASSET_ITEMS[cartDraft.product] }])
+                          setNextCartId((id) => id + 1)
+                          const nextDefaults = DEFAULT_ASSET_ITEM_VALUES[cartDraft.product] ?? { configuration: '', unitCost: '' }
+                          setCartDraft((draft) => ({ ...draft, configuration: nextDefaults.configuration, quantity: 1, unitCost: nextDefaults.unitCost }))
+                        }}>Add item</Button>
                       </Box>
                       {cart.length > 0 && <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 1 }}>
                         {cart.map((item) => <Box key={item.id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2, p: 1.5, bgcolor: '#fff', border: '1px solid #e2e8f0', borderRadius: 2 }}>

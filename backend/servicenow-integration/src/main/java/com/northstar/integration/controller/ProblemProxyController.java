@@ -160,6 +160,7 @@ public class ProblemProxyController {
             @RequestBody Map<String, Object> payload) {
         Jwt verified = JwtIdentityHelper.requireJwt(jwt);
         Map<String, Object> current = getProblem(verified, sysId);
+        assertAssignedManager(verified, current);
         String currentState = extractValue(current.get("state"));
         String currentRfc = extractValue(current.get("rfc"));
         String currentCauseNotes = extractValue(current.get("cause_notes"));
@@ -233,7 +234,11 @@ public class ProblemProxyController {
             List<String> steps = computeTransitionPath(currentState, stateCode, resolutionCode);
             for (int i = 0; i < steps.size(); i++) {
                 String stepState = steps.get(i);
-                Map<String, Object> stepPayload = (i == 0) ? new HashMap<>(patch) : new HashMap<>();
+                Map<String, Object> stepPayload = new HashMap<>(patch);
+                // Avoid duplicating work_notes journal entries across intermediate transition steps.
+                if (i > 0) {
+                    stepPayload.remove("work_notes");
+                }
                 stepPayload.put("state", stepState);
                 if (!"106".equals(stepState) && !"107".equals(stepState)) {
                     stepPayload.remove("resolution_code");
@@ -280,6 +285,7 @@ public class ProblemProxyController {
             @PathVariable("sysId") String sysId,
             @RequestBody Map<String, Object> payload) {
         Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        assertAssignedManager(verified, getProblem(verified, sysId));
         String incidentSysId = stringValue(payload.get("incidentSysId"));
         if (incidentSysId.isBlank()) {
             incidentSysId = stringValue(payload.get("incident_sys_id"));
@@ -300,6 +306,7 @@ public class ProblemProxyController {
             @PathVariable("sysId") String sysId,
             @RequestBody Map<String, Object> payload) {
         Jwt verified = JwtIdentityHelper.requireJwt(jwt);
+        assertAssignedManager(verified, getProblem(verified, sysId));
         return client.transitionProblem(sysId, payload, verified.getTokenValue());
     }
 
@@ -411,6 +418,32 @@ public class ProblemProxyController {
             if (!val.isBlank()) {
                 dst.put(dstKey, val);
             }
+        }
+    }
+
+    private void assertAssignedManager(Jwt verified, Map<String, Object> current) {
+        String assignedToVal = extractValue(current.get("assigned_to"));
+        String assignedToDisp = extractDisplay(current.get("assigned_to"));
+        boolean hasExplicitAssignee = !assignedToVal.isBlank()
+                || (!assignedToDisp.isBlank() && !"unassigned".equalsIgnoreCase(assignedToDisp));
+        if (!hasExplicitAssignee) {
+            var roles = JwtIdentityHelper.extractRoles(verified);
+            if (!roles.contains("MANAGER_ADMIN") && !roles.contains("ADMIN")) {
+                throw new ResponseStatusException(
+                        HttpStatus.FORBIDDEN,
+                        "This Problem is unassigned; only a Manager Admin can transition it until assigned.");
+            }
+            return;
+        }
+        String uname = JwtIdentityHelper.extractUsername(verified).toLowerCase();
+        String snSysId = JwtIdentityHelper.extractServiceNowSysId(verified);
+        boolean matches = (!snSysId.isBlank() && snSysId.equalsIgnoreCase(assignedToVal))
+                || (!uname.isBlank() && (uname.equalsIgnoreCase(assignedToDisp) || assignedToDisp.toLowerCase().startsWith(uname + " ")));
+        if (!matches) {
+            String ownerLabel = !assignedToDisp.isBlank() ? assignedToDisp : assignedToVal;
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Only the assigned manager (" + ownerLabel + ") can edit or transition this problem.");
         }
     }
 

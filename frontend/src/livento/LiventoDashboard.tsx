@@ -353,7 +353,7 @@ export const LiventoDashboard: React.FC<LiventoDashboardProps> = ({
                   }}
                 >
                   <StorageRounded sx={{ fontSize: 16 }} />
-                  <span>ServiceNow Live Node Dev426011</span>
+                  <span>ServiceNow Live Node Dev530722</span>
                 </div>
                 <div
                   style={{
