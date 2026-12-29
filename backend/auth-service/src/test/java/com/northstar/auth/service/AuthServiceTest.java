@@ -10,10 +10,10 @@ import com.northstar.auth.dto.AuthModels.TokenResponse;
 import com.northstar.auth.entity.PortalRole;
 import com.northstar.auth.entity.PortalUser;
 import com.northstar.auth.integration.ServiceNowUserSyncClient;
+import com.northstar.auth.entity.OrganizationalGroup;
 import com.northstar.auth.repository.PortalUserRepository;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -91,16 +91,14 @@ class AuthServiceTest {
     }
 
     @Test
-    void login_validCredentials_mergesPortalAndServiceNowRoles() {
+    void login_validCredentials_usesOnlyMySqlIdentityAndDoesNotCallServiceNow() {
         // Arrange
         PortalUser manager = new PortalUser(
                 "EMP-DBA01", "neha", "Neha Kulkarni", "core.dba@northstar.local", "encoded", PortalRole.MANAGER_ADMIN, true);
+        manager.setOrgGroup(OrganizationalGroup.COMPANY_INFRASTRUCTURE);
+        manager.setServicenowSysId("c6c729032ff4db107528118a6fa4e3dd");
         when(users.findByUsernameIgnoreCase("neha")).thenReturn(Optional.of(manager));
         when(passwords.matches("NorthstarLocal2026!", "encoded")).thenReturn(true);
-        when(serviceNowSyncClient.getUserIdentity("neha")).thenReturn(Map.of(
-                "sysId", "c6c729032ff4db107528118a6fa4e3dd",
-                "roles", List.of("ITIL", "EMPLOYEE"),
-                "groups", List.of("Core Banking DBA")));
         Jwt signedJwt = Jwt.withTokenValue("signed-jwt-token")
                 .header("alg", "HS256")
                 .claim("sub", manager.getId().toString())
@@ -116,8 +114,10 @@ class AuthServiceTest {
         assertEquals("signed-jwt-token", response.accessToken());
         assertEquals("c6c729032ff4db107528118a6fa4e3dd", response.user().servicenowSysId());
         assertTrue(response.user().roles().contains("MANAGER_ADMIN"));
-        assertTrue(response.user().roles().contains("ITIL"));
-        assertFalse(response.user().roles().contains("EMPLOYEE"));
+        assertTrue(response.user().roles().contains("ADMIN"));
+        assertFalse(response.user().roles().contains("ITIL"));
+        assertEquals(List.of("COMPANY_INFRASTRUCTURE"), response.user().groups());
+        verifyNoInteractions(serviceNowSyncClient);
     }
 
     @Test
@@ -132,6 +132,7 @@ class AuthServiceTest {
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                 () -> authService.login(new LoginInput("alex", "wrong-pass")));
         assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatusCode());
+        verifyNoInteractions(serviceNowSyncClient);
     }
 
     @Test
@@ -146,6 +147,75 @@ class AuthServiceTest {
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                 () -> authService.login(new LoginInput("ananya", "NorthstarLocal2026!")));
         assertEquals(HttpStatus.FORBIDDEN, ex.getStatusCode());
+        verifyNoInteractions(serviceNowSyncClient);
+    }
+
+    @Test
+    void currentUser_usesMySqlRoleGroupAndServiceNowMappingWithoutRemoteLookup() {
+        UUID id = UUID.randomUUID();
+        PortalUser user = new PortalUser(
+                "EMP-00012", "elena", "Elena Rostova", "elena@northstar.local", "encoded", PortalRole.EMPLOYEE, true);
+        user.setOrgGroup(OrganizationalGroup.CORPORATE);
+        user.setServicenowSysId("0123456789abcdef0123456789abcdef");
+        when(users.findById(id)).thenReturn(Optional.of(user));
+
+        var result = authService.currentUser(id);
+
+        assertEquals(List.of("EMPLOYEE"), result.roles());
+        assertEquals(List.of("CORPORATE"), result.groups());
+        assertEquals("0123456789abcdef0123456789abcdef", result.servicenowSysId());
+        verifyNoInteractions(serviceNowSyncClient);
+    }
+
+    @Test
+    void impersonate_activeTargetIssuesJwtFromMySqlWithoutServiceNowLookup() {
+        PortalUser administrator = new PortalUser(
+                "EMP-00001", "yashasvi", "Yashasvi", "admin@northstar.local", "encoded", PortalRole.MANAGER_ADMIN, true);
+        PortalUser target = new PortalUser(
+                "EMP-00010", "alex", "Alex Rivera", "alex.rivera@northstar.local", "encoded", PortalRole.EMPLOYEE, true);
+        UUID administratorId = administrator.getId();
+        UUID targetId = target.getId();
+        when(users.findById(administratorId)).thenReturn(Optional.of(administrator));
+        when(users.findById(targetId)).thenReturn(Optional.of(target));
+        Jwt signedJwt = Jwt.withTokenValue("impersonated-jwt")
+                .header("alg", "HS256")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+        when(jwtEncoder.encode(any())).thenReturn(signedJwt);
+
+        TokenResponse response = authService.impersonate(administratorId, targetId);
+
+        assertEquals("impersonated-jwt", response.accessToken());
+        assertEquals(targetId, response.user().id());
+        assertEquals("EMPLOYEE", response.user().roles().getFirst());
+        verifyNoInteractions(serviceNowSyncClient);
+    }
+
+    @Test
+    void impersonate_legacyTargetWithoutEmployeeIdDoesNotFailJwtClaimCreation() {
+        PortalUser administrator = new PortalUser(
+                "EMP-00001", "yashasvi", "Yashasvi", "admin@northstar.local", "encoded", PortalRole.MANAGER_ADMIN, true);
+        PortalUser target = new PortalUser(
+                "EMP-00010", "legacy.user", "Legacy User", "legacy@northstar.local", "encoded", PortalRole.EMPLOYEE, true);
+        target.setEmployeeId(null);
+        UUID administratorId = administrator.getId();
+        UUID targetId = target.getId();
+        when(users.findById(administratorId)).thenReturn(Optional.of(administrator));
+        when(users.findById(targetId)).thenReturn(Optional.of(target));
+        Jwt signedJwt = Jwt.withTokenValue("impersonated-jwt")
+                .header("alg", "HS256")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+        when(jwtEncoder.encode(any())).thenReturn(signedJwt);
+
+        TokenResponse response = authService.impersonate(administratorId, targetId);
+
+        assertEquals("impersonated-jwt", response.accessToken());
+        assertEquals(targetId, response.user().id());
+        assertEquals("EMPLOYEE", response.user().roles().getFirst());
+        verifyNoInteractions(serviceNowSyncClient);
     }
 
     @Test

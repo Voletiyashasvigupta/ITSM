@@ -127,13 +127,8 @@ public class AuthService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is disabled");
         }
 
-        // Ensure ServiceNow mapping is present and fetch live ServiceNow roles/groups
-        Map<String, Object> snIdentity = resolveAndPersistIdentity(user);
-        String snSysId = extractSnSysId(user, snIdentity);
-        List<String> snRoles = extractStringList(snIdentity.get("roles"));
-        List<String> snGroups = extractStringList(snIdentity.get("groups"));
-
-        return issueToken(user, null, snSysId, snRoles, snGroups);
+        // Login is based only on the MySQL user record; ServiceNow availability cannot block it.
+        return issueToken(user, null);
     }
 
     /**
@@ -153,22 +148,19 @@ public class AuthService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You are already signed in as this user");
         }
 
-        Map<String, Object> snIdentity = resolveAndPersistIdentity(target);
-        String snSysId = extractSnSysId(target, snIdentity);
-        List<String> snRoles = extractStringList(snIdentity.get("roles"));
-        List<String> snGroups = extractStringList(snIdentity.get("groups"));
-
-        return issueToken(target, administrator.getId(), snSysId, snRoles, snGroups);
+        return issueToken(target, administrator.getId());
     }
 
     /**
      * Signs and issues a HMAC-SHA256 JWT for the specified user, encoding roles, department,
      * organizational group, and personal manager hierarchy into claims.
      */
-    private TokenResponse issueToken(PortalUser user, UUID impersonatedBy, String snSysId, List<String> snRoles, List<String> snGroups) {
+    private TokenResponse issueToken(PortalUser user, UUID impersonatedBy) {
         Instant now = Instant.now();
         Instant expires = now.plus(ttlMinutes, ChronoUnit.MINUTES);
-        List<String> rolesList = resolveEffectiveRoles(user, snRoles);
+        List<String> rolesList = resolveEffectiveRoles(user);
+        List<String> groupsList = resolvePortalGroups(user);
+        String snSysId = user.getServicenowSysId();
 
         JwtClaimsSet.Builder claimsBuilder = JwtClaimsSet.builder()
                 .issuer(issuer)
@@ -176,18 +168,28 @@ public class AuthService {
                 .issuedAt(now)
                 .expiresAt(expires)
                 .subject(user.getId().toString())
-                .claim("employee_id", user.getEmployeeId())
-                .claim("username", user.getUsername())
-                .claim("preferred_username", user.getUsername())
-                .claim("email", user.getEmail())
-                .claim("name", user.getFullName())
                 .claim("roles", rolesList);
+
+        // Legacy rows can lack optional profile fields; Spring's JWT claim builder rejects null values.
+        if (user.getEmployeeId() != null && !user.getEmployeeId().isBlank()) {
+            claimsBuilder.claim("employee_id", user.getEmployeeId());
+        }
+        if (user.getUsername() != null && !user.getUsername().isBlank()) {
+            claimsBuilder.claim("username", user.getUsername());
+            claimsBuilder.claim("preferred_username", user.getUsername());
+        }
+        if (user.getEmail() != null && !user.getEmail().isBlank()) {
+            claimsBuilder.claim("email", user.getEmail());
+        }
+        if (user.getFullName() != null && !user.getFullName().isBlank()) {
+            claimsBuilder.claim("name", user.getFullName());
+        }
 
         if (snSysId != null && !snSysId.isBlank()) {
             claimsBuilder.claim("servicenow_sys_id", snSysId);
         }
-        if (snGroups != null && !snGroups.isEmpty()) {
-            claimsBuilder.claim("groups", snGroups);
+        if (!groupsList.isEmpty()) {
+            claimsBuilder.claim("groups", groupsList);
         }
 
         if (user.getDepartment() != null) {
@@ -209,20 +211,16 @@ public class AuthService {
         JwtClaimsSet claims = claimsBuilder.build();
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).keyId("northstar-hs256").build();
         String token = jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
-        return new TokenResponse(token, "Bearer", ttlMinutes * 60, authenticated(user, snSysId, rolesList, snGroups));
+        return new TokenResponse(token, "Bearer", ttlMinutes * 60, authenticated(user, snSysId, rolesList, groupsList));
     }
 
     /**
      * Retrieves the authenticated user profile for the current session.
      */
-    @Transactional
+    @Transactional(readOnly = true)
     public AuthenticatedUser currentUser(UUID id) {
         PortalUser user = findUser(id);
-        Map<String, Object> snIdentity = resolveAndPersistIdentity(user);
-        String snSysId = extractSnSysId(user, snIdentity);
-        List<String> snRoles = extractStringList(snIdentity.get("roles"));
-        List<String> snGroups = extractStringList(snIdentity.get("groups"));
-        return authenticated(user, snSysId, resolveEffectiveRoles(user, snRoles), snGroups);
+        return authenticated(user, user.getServicenowSysId(), resolveEffectiveRoles(user), resolvePortalGroups(user));
     }
 
     /**
@@ -479,7 +477,7 @@ public class AuthService {
     }
 
     /**
-     * Synchronizes a portal user with ServiceNow and persists the resulting sys_id and sync status in MySQL.
+     * Provisions the ServiceNow reference for a MySQL portal user; this mapping never authenticates the user.
      */
     private void syncAndPersistServiceNowMapping(PortalUser user, String managerUsername) {
         String grp = user.getOrgGroup() != null ? user.getOrgGroup().name() : "GENERAL";
@@ -509,59 +507,8 @@ public class AuthService {
         }
     }
 
-    /**
-     * Resolves ServiceNow identity for an existing user, backfilling/creating the ServiceNow mapping if absent.
-     */
-    private static final String SERVICENOW_SYSTEM_ADMIN_SYS_ID = "6816f79cc0a8016401c5a33be04be441";
-
-    private Map<String, Object> resolveAndPersistIdentity(PortalUser user) {
-        boolean staleSystemAdminMapping = SERVICENOW_SYSTEM_ADMIN_SYS_ID.equalsIgnoreCase(user.getServicenowSysId())
-                && !"admin".equalsIgnoreCase(user.getUsername());
-        String lookupId = (!staleSystemAdminMapping && user.getServicenowSysId() != null && !user.getServicenowSysId().isBlank())
-                ? user.getServicenowSysId()
-                : resolveServiceNowIdentifier(user);
-        Map<String, Object> snIdentity = serviceNowSyncClient.getUserIdentity(lookupId);
-        if ((snIdentity == null || snIdentity.get("sysId") == null) && user.getServicenowSysId() == null) {
-            String mgrUsername = (user.getManagerId() != null)
-                    ? users.findById(user.getManagerId()).map(PortalUser::getUsername).orElse(null)
-                    : null;
-            syncAndPersistServiceNowMapping(user, mgrUsername);
-            if (user.getServicenowSysId() != null) {
-                snIdentity = serviceNowSyncClient.getUserIdentity(user.getServicenowSysId());
-            }
-        } else if (snIdentity != null && snIdentity.get("sysId") != null) {
-            String resolved = String.valueOf(snIdentity.get("sysId")).trim();
-            if (!resolved.isBlank() && !resolved.equals(user.getServicenowSysId())) {
-                user.setServicenowSysId(resolved);
-                user.setServicenowSyncStatus("SYNCED");
-                user.setServicenowSyncError(null);
-                users.save(user);
-            }
-        }
-        return snIdentity != null ? snIdentity : Map.of();
-    }
-
-    private static String extractSnSysId(PortalUser user, Map<String, Object> snIdentity) {
-        if (snIdentity != null && snIdentity.get("sysId") != null) {
-            String val = String.valueOf(snIdentity.get("sysId")).trim();
-            if (!val.isBlank()) return val;
-        }
-        return user.getServicenowSysId();
-    }
-
-    private static List<String> extractStringList(Object raw) {
-        if (raw instanceof List<?> list) {
-            return list.stream().map(Object::toString).toList();
-        }
-        return List.of();
-    }
-
-    private static AuthenticatedUser authenticated(PortalUser user) {
-        return authenticated(user, null, null, List.of());
-    }
-
     private static AuthenticatedUser authenticated(PortalUser user, String snSysId, List<String> rolesList, List<String> groupsList) {
-        List<String> roles = resolveEffectiveRoles(user, rolesList);
+        List<String> roles = rolesList != null ? rolesList : resolveEffectiveRoles(user);
         return new AuthenticatedUser(
                 user.getId(),
                 user.getEmployeeId(),
@@ -578,7 +525,7 @@ public class AuthService {
                 groupsList != null ? groupsList : List.of());
     }
 
-    private static List<String> resolveEffectiveRoles(PortalUser user, List<String> snRoles) {
+    private static List<String> resolveEffectiveRoles(PortalUser user) {
         Set<String> merged = new LinkedHashSet<>();
         if (user.getRole() == PortalRole.MANAGER_ADMIN) {
             merged.add("MANAGER_ADMIN");
@@ -589,17 +536,12 @@ public class AuthService {
         } else {
             merged.add("EMPLOYEE");
         }
-        if (snRoles != null) {
-            for (String role : snRoles) {
-                if (role == null || role.isBlank()) continue;
-                String norm = role.trim().toUpperCase();
-                if ("EMPLOYEE".equals(norm) && user.getRole() != null && user.getRole() != PortalRole.EMPLOYEE) {
-                    continue;
-                }
-                merged.add(norm);
-            }
-        }
         return new ArrayList<>(merged);
+    }
+
+    /** Portal groups are projected from MySQL organizational membership for JWT authorization. */
+    private static List<String> resolvePortalGroups(PortalUser user) {
+        return user.getOrgGroup() == null ? List.of() : List.of(user.getOrgGroup().name());
     }
 
     private String generateEmployeeId() {
@@ -612,10 +554,6 @@ public class AuthService {
 
     private static String normalizeUsername(String username) {
         return username.trim().toLowerCase();
-    }
-
-    private static String resolveServiceNowIdentifier(PortalUser user) {
-        return user.getUsername();
     }
 
     /**

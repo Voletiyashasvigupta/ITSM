@@ -45,7 +45,9 @@ class ChangeServiceTest {
             if (cr.getId() == null) cr.setId(42L);
             return cr;
         });
-        when(serviceNowClient.createChange(any())).thenReturn(Map.of("number", "CHG0040123"));
+        when(serviceNowClient.createChange(any())).thenReturn(Map.of("number", "CHG0040123", "sys_id", "0123456789abcdef0123456789abcdef"));
+        when(serviceNowClient.getChange("0123456789abcdef0123456789abcdef"))
+                .thenReturn(Map.of("number", "CHG0040123", "sys_id", "0123456789abcdef0123456789abcdef"));
 
         Map<String, Object> input = Map.of(
                 "shortDescription", "Upgrade DB pool",
@@ -63,8 +65,58 @@ class ChangeServiceTest {
 
         // Assert
         assertEquals("CHG0040123", created.getChangeNumber());
+        assertEquals("0123456789abcdef0123456789abcdef", created.getServiceNowSysId());
+        assertEquals("SYNCED", created.getServiceNowSyncStatus());
         assertEquals(ChangeStatus.DRAFT, created.getStatus());
         verify(history).save(any(ChangeHistory.class));
+    }
+
+    @Test
+    void create_withoutRemoteMapping_preservesLocalChangeAndMarksSyncFailed() {
+        when(repo.save(any(ChangeRequest.class))).thenAnswer(inv -> {
+            ChangeRequest cr = inv.getArgument(0);
+            if (cr.getId() == null) cr.setId(43L);
+            return cr;
+        });
+        when(serviceNowClient.createChange(any())).thenReturn(null);
+        Map<String, Object> input = Map.of(
+                "shortDescription", "Rotate service credentials",
+                "detailedDescription", "Replace the integration credential",
+                "requestedBy", "neha",
+                "requesterEmail", "core.dba@northstar.local",
+                "department", "IT",
+                "changeType", "NORMAL",
+                "category", "DATABASE",
+                "priority", "HIGH",
+                "riskLevel", "MEDIUM");
+
+        ChangeRequest created = service.create(input);
+
+        assertTrue(created.getChangeNumber().startsWith("CHG-"));
+        assertNull(created.getServiceNowSysId());
+        assertEquals("FAILED", created.getServiceNowSyncStatus());
+        assertNotNull(created.getServiceNowSyncError());
+        verify(repo, times(2)).save(any(ChangeRequest.class));
+    }
+
+    @Test
+    void syncChange_existingMappingReadsWithoutCreatingDuplicate() {
+        ChangeRequest existing = new ChangeRequest();
+        existing.setId(44L);
+        existing.setServiceNowSysId("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        existing.setChangeNumber("CHG0040044");
+        when(repo.findById(44L)).thenReturn(Optional.of(existing));
+        when(serviceNowClient.getChange(existing.getServiceNowSysId())).thenReturn(
+                Map.of("sys_id", existing.getServiceNowSysId(), "number", "CHG0040044"));
+        when(serviceNowClient.updateChange(eq(existing.getServiceNowSysId()), any())).thenReturn(
+                Map.of("sys_id", existing.getServiceNowSysId(), "number", "CHG0040044"));
+        when(repo.save(any(ChangeRequest.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ChangeRequest result = service.syncChange(44L);
+
+        assertEquals("SYNCED", result.getServiceNowSyncStatus());
+        verify(serviceNowClient).updateChange(eq(existing.getServiceNowSysId()), any());
+        verify(serviceNowClient, never()).createChange(any());
     }
 
     @Test

@@ -82,6 +82,23 @@ public class ProblemController {
         return problem;
     }
 
+    /** Retries synchronization for an existing Problem without creating another local record. */
+    @PostMapping("/{id}/sync")
+    public Problem sync(@PathVariable Long id, Authentication a) {
+        Problem problem = service.getProblemById(id);
+        if (!isSupportOrManager(a) && !isOwner(problem, a)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "You can only synchronize a Problem you created");
+        }
+        return service.syncProblem(id);
+    }
+
+    /** Alias for clients that describe a failed sync attempt as a retry. */
+    @PostMapping("/{id}/retry")
+    public Problem retry(@PathVariable Long id, Authentication a) {
+        return sync(id, a);
+    }
+
     private static boolean isSupportOrManager(Authentication a) {
         if (a == null) return false;
         for (GrantedAuthority ga : a.getAuthorities()) {

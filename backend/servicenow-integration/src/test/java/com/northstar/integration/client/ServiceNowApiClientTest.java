@@ -25,7 +25,8 @@ class ServiceNowApiClientTest {
 
     private static final ServiceNowProperties CONFIGURED_PROPS = new ServiceNowProperties(
             "https://dev426011.service-now.com", "cid", "csec",
-            "https://dev426011.service-now.com/oauth_token.do", "admin", "secret");
+            "https://dev426011.service-now.com/oauth_token.do", "admin", "secret",
+            "/api/test/northstar_itsm", "/api/test/northstar_problem");
 
     private static CircuitBreakerFactory<?, ?> passthroughCircuitBreakers() {
         return new CircuitBreakerFactory<Object, ConfigBuilder<Object>>() {
@@ -63,6 +64,35 @@ class ServiceNowApiClientTest {
     }
 
     @Test
+    void scriptedApiCall_withoutVerifiedPdiBasePathFailsClosedWithoutSendingRequest() {
+        ServiceNowProperties noPaths = new ServiceNowProperties(
+                "https://dev426011.service-now.com", "cid", "csec",
+                "https://dev426011.service-now.com/oauth_token.do", "admin", "secret");
+        ServiceNowApiClient unconfigured = new ServiceNowApiClient(
+                RestClient.builder(), noPaths, passthroughCircuitBreakers());
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> unconfigured.invokeUnifiedItsmGet("/incidents", "caller-jwt"));
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatusCode());
+    }
+
+    @Test
+    void scriptedApiCall_placeholderBasePathFailsClosedWithoutSendingRequest() {
+        ServiceNowProperties placeholder = new ServiceNowProperties(
+                "https://dev426011.service-now.com", "cid", "csec",
+                "https://dev426011.service-now.com/oauth_token.do", "admin", "secret",
+                "/api/<confirmed_itsm_api_path>", "/api/<confirmed_problem_api_path>");
+        ServiceNowApiClient client = new ServiceNowApiClient(
+                RestClient.builder(), placeholder, passthroughCircuitBreakers());
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> client.invokeUnifiedItsmGet("/incidents", "caller-jwt"));
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatusCode());
+    }
+
+    @Test
     void readCatalog_transient5xxThenSuccess_retriesAndReturnsCatalogItems() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -87,9 +117,9 @@ class ServiceNowApiClientTest {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
 
-        server.expect(requestTo(startsWith("https://dev426011.service-now.com/api/now/table/incident")))
+        server.expect(requestTo(startsWith("/api/now/table/incident")))
                 .andExpect(method(HttpMethod.GET))
-                .andExpect(queryParam("sysparm_limit", "1"))
+                .andExpect(queryParam("sysparm_limit", "2"))
                 .andRespond(withSuccess("{\"result\":[{\"sys_id\":\"inc-sys-42\",\"number\":\"INC0010042\"}]}", MediaType.APPLICATION_JSON));
 
         ServiceNowApiClient client = new ServiceNowApiClient(builder, CONFIGURED_PROPS, passthroughCircuitBreakers());
@@ -102,22 +132,76 @@ class ServiceNowApiClientTest {
     }
 
     @Test
+    void createIncidentInUnifiedItsm_existingCorrelationIdReadsBackAsCallerWithoutPosting() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(startsWith("/api/now/table/incident")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"result\":[{\"sys_id\":\"inc-sys-42\",\"correlation_id\":\"corr-42\"}]}",
+                        MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://dev426011.service-now.com/api/test/northstar_itsm/incidents/inc-sys-42"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("X-Northstar-JWT", "caller-jwt"))
+                .andRespond(withSuccess("{\"result\":{\"sys_id\":\"inc-sys-42\",\"number\":\"INC0010042\",\"correlation_id\":\"corr-42\"}}",
+                        MediaType.APPLICATION_JSON));
+
+        ServiceNowApiClient client = new ServiceNowApiClient(builder, CONFIGURED_PROPS, passthroughCircuitBreakers());
+        Map<String, Object> result = client.createIncidentInUnifiedItsm(Map.of(
+                "correlation_id", "corr-42", "short_description", "Duplicate outage"), "caller-jwt");
+
+        assertEquals("INC0010042", result.get("number"));
+        server.verify();
+    }
+
+    @Test
     void createChange_uppercaseType_normalizesLowercaseAndSetsActiveTrue() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
 
-        server.expect(requestTo("https://dev426011.service-now.com/api/now/table/change_request"))
-                .andExpect(method(HttpMethod.POST))
-                .andExpect(jsonPath("$.type").value("normal"))
-                .andExpect(jsonPath("$.active").value(true))
-                .andRespond(withSuccess("{\"result\":{\"sys_id\":\"chg-99\",\"number\":\"CHG0040099\"}}", MediaType.APPLICATION_JSON));
+        expectNoDuplicateThenScriptedChange(server, "Patch DB", "normal", "CHG0040099", "chg-99", false);
 
         ServiceNowApiClient client = new ServiceNowApiClient(builder, CONFIGURED_PROPS, passthroughCircuitBreakers());
         Map<String, Object> created = client.createChange(Map.of(
+                "correlation_id", "northstar-change-99",
                 "short_description", "Patch DB",
-                "type", "NORMAL"));
+                "description", "Routine patch",
+                "type", "NORMAL"), "caller-jwt");
 
         assertEquals("CHG0040099", created.get("number"));
+        server.verify();
+    }
+
+    @Test
+    void createProblem_requiresCallerAuthorizedReadBackAfterScriptedWrite() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(startsWith("/api/now/table/problem")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"result\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(startsWith("/api/now/table/problem")))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("{\"result\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://dev426011.service-now.com/api/test/northstar_itsm/problems"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-Northstar-JWT", "caller-jwt"))
+                .andExpect(jsonPath("$.correlation_id").value("northstar-problem-42"))
+                .andRespond(withSuccess("{\"result\":{\"sys_id\":\"prb-42\",\"number\":\"PRB0042\"}}",
+                        MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://dev426011.service-now.com/api/test/northstar_itsm/problems/prb-42"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("X-Northstar-JWT", "caller-jwt"))
+                .andRespond(withSuccess("{\"result\":{\"sys_id\":\"prb-42\",\"number\":\"PRB0042\","
+                        + "\"correlation_id\":\"northstar-problem-42\",\"state\":\"101\"}}",
+                        MediaType.APPLICATION_JSON));
+
+        ServiceNowApiClient client = new ServiceNowApiClient(builder, CONFIGURED_PROPS, passthroughCircuitBreakers());
+        Map<String, Object> result = client.createProblem(Map.of(
+                "correlation_id", "northstar-problem-42",
+                "short_description", "Database latency",
+                "description", "Test fixture",
+                "state", "101"), "caller-jwt");
+
+        assertEquals("PRB0042", result.get("number"));
         server.verify();
     }
 
@@ -126,21 +210,39 @@ class ServiceNowApiClientTest {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
 
-        server.expect(requestTo("https://dev426011.service-now.com/api/now/table/change_request"))
-                .andExpect(method(HttpMethod.POST))
-                .andExpect(jsonPath("$.type").value("standard"))
-                .andExpect(jsonPath("$.chg_model").value("e55d0bfec343101035ae3f52c1d3ae49"))
-                .andExpect(jsonPath("$.approval").value("approved"))
-                .andExpect(jsonPath("$.u_cab_status").value("Approved"))
-                .andRespond(withSuccess("{\"result\":{\"sys_id\":\"chg-std-1\",\"number\":\"CHG0040100\"}}", MediaType.APPLICATION_JSON));
+        expectNoDuplicateThenScriptedChange(server, "Add network switch", "standard", "CHG0040100", "chg-std-1", true);
 
         ServiceNowApiClient client = new ServiceNowApiClient(builder, CONFIGURED_PROPS, passthroughCircuitBreakers());
         Map<String, Object> created = client.createChange(Map.of(
+                "correlation_id", "northstar-change-100",
                 "short_description", "Add network switch",
-                "type", "Standard"));
+                "description", "Switch rollout",
+                "type", "Standard"), "caller-jwt");
 
         assertEquals("CHG0040100", created.get("number"));
         server.verify();
+    }
+
+    private static void expectNoDuplicateThenScriptedChange(MockRestServiceServer server,
+            String title, String type, String number, String sysId, boolean standard) {
+        String correlation = standard ? "northstar-change-100" : "northstar-change-99";
+        server.expect(requestTo(startsWith("/api/now/table/change_request")))
+                .andExpect(method(HttpMethod.GET)).andRespond(withSuccess("{\"result\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(startsWith("/api/now/table/change_request")))
+                .andExpect(method(HttpMethod.GET)).andRespond(withSuccess("{\"result\":[]}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://dev426011.service-now.com/api/test/northstar_itsm/changes"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header("X-Northstar-JWT", "caller-jwt"))
+                .andExpect(jsonPath("$.correlation_id").value(correlation))
+                .andExpect(jsonPath("$.short_description").value(title))
+                .andExpect(jsonPath("$.type").value(type))
+                .andExpect(jsonPath("$.active").value(true))
+                .andRespond(withSuccess("{\"result\":{\"sys_id\":\"" + sysId + "\",\"number\":\"" + number + "\"}}", MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://dev426011.service-now.com/api/test/northstar_itsm/changes/" + sysId))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header("X-Northstar-JWT", "caller-jwt"))
+                .andRespond(withSuccess("{\"result\":{\"sys_id\":\"" + sysId + "\",\"number\":\"" + number
+                        + "\",\"correlation_id\":\"" + correlation + "\"}}", MediaType.APPLICATION_JSON));
     }
 
     @Test

@@ -42,27 +42,102 @@ public class ChangeService {
         apply(c, m, true);
         c.setChangeNumber("TMP-" + UUID.randomUUID().toString().substring(0, 20));
         c.setStatus(ChangeStatus.DRAFT);
+        c.setServiceNowSyncStatus("PENDING");
         ChangeRequest saved = repo.save(c);
-
         String chgNum = "CHG-" + String.format("%05d", saved.getId());
+        saved.setChangeNumber(chgNum);
+        ChangeRequest synced = syncToServiceNow(saved);
+        log(synced, null, "DRAFT", "CREATED", str(m, "requestedBy"), "Change request created");
+        return synced;
+    }
+
+    /** Retries synchronization for an existing local Change without creating another local record. */
+    @Transactional
+    public ChangeRequest syncChange(Long id) {
+        return syncToServiceNow(get(id));
+    }
+
+    private ChangeRequest syncToServiceNow(ChangeRequest saved) {
+        saved.setServiceNowSyncStatus("PENDING");
+        saved.setServiceNowSyncError(null);
         try {
-            Map<String, Object> snPayload = new HashMap<>();
-            snPayload.put("short_description", saved.getShortDescription());
-            snPayload.put("description", saved.getDetailedDescription());
-            snPayload.put("justification", saved.getBusinessJustification());
-            snPayload.put("category", saved.getCategory() != null ? saved.getCategory().name() : "Other");
-            Map<String, Object> snResponse = serviceNowClient.createChange(snPayload);
-            if (snResponse != null && snResponse.get("number") != null) {
-                chgNum = String.valueOf(snResponse.get("number"));
+            Map<String, Object> snResponse;
+            String existingSysId = saved.getServiceNowSysId();
+            if (existingSysId != null && !existingSysId.isBlank()) {
+                snResponse = serviceNowClient.getChange(existingSysId);
+                if (!existingSysId.equalsIgnoreCase(remoteValue(snResponse == null ? null : snResponse.get("sys_id")))) {
+                    throw new IllegalStateException("Existing ServiceNow Change mapping did not match read-back");
+                }
+                serviceNowClient.updateChange(existingSysId, changePayload(saved));
+                snResponse = serviceNowClient.getChange(existingSysId);
+                if (!existingSysId.equalsIgnoreCase(remoteValue(snResponse == null ? null : snResponse.get("sys_id")))) {
+                    throw new IllegalStateException("ServiceNow Change update read-back did not match mapping");
+                }
+            } else {
+                snResponse = serviceNowClient.createChange(changePayload(saved));
             }
-        } catch (Exception ignored) {
-            // Graceful fallback to local CHG numbering
+            if (snResponse != null) {
+                String remoteNumber = remoteValue(snResponse.get("number"));
+                String remoteSysId = remoteValue(snResponse.get("sys_id"));
+                if (!remoteSysId.isBlank()) {
+                    if (existingSysId == null || existingSysId.isBlank()) {
+                        Map<String, Object> verified = serviceNowClient.getChange(remoteSysId);
+                        if (!remoteSysId.equalsIgnoreCase(remoteValue(verified == null ? null : verified.get("sys_id")))) {
+                            throw new IllegalStateException("ServiceNow Change create read-back did not match");
+                        }
+                        snResponse = verified;
+                        remoteNumber = remoteValue(verified.get("number"));
+                    }
+                    saved.setServiceNowSysId(remoteSysId);
+                    saved.setServiceNowSyncStatus("SYNCED");
+                    saved.setServiceNowSyncError(null);
+                    if (!remoteNumber.isBlank()) saved.setChangeNumber(remoteNumber);
+                } else {
+                    saved.setServiceNowSyncStatus("FAILED");
+                    saved.setServiceNowSyncError("ServiceNow response did not include a record sys_id");
+                }
+            } else {
+                saved.setServiceNowSyncStatus("FAILED");
+                saved.setServiceNowSyncError("ServiceNow did not return a change record");
+            }
+        } catch (Exception ex) {
+            // Keep the local change and record a safe failure state without storing request details.
+            saved.setServiceNowSyncStatus("FAILED");
+            saved.setServiceNowSyncError(safeSyncError(ex));
         }
 
-        saved.setChangeNumber(chgNum);
         saved = repo.save(saved);
-        log(saved, null, "DRAFT", "CREATED", str(m, "requestedBy"), "Change request created");
         return saved;
+    }
+
+    private Map<String, Object> changePayload(ChangeRequest saved) {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("short_description", saved.getShortDescription());
+        payload.put("description", saved.getDetailedDescription());
+        payload.put("justification", saved.getBusinessJustification());
+        payload.put("category", saved.getCategory() != null ? saved.getCategory().name() : "Other");
+        payload.put("type", saved.getChangeType() != null ? saved.getChangeType().name().toLowerCase(Locale.ROOT) : "normal");
+        payload.put("correlation_id", "northstar-change-" + saved.getId());
+        payload.put("active", true);
+        return payload;
+    }
+
+    private String safeSyncError(Exception ex) {
+        if (ex instanceof org.springframework.web.client.RestClientResponseException response) {
+            return "ServiceNow integration returned HTTP " + response.getStatusCode().value();
+        }
+        if (ex instanceof org.springframework.web.server.ResponseStatusException response) {
+            return "ServiceNow integration returned HTTP " + response.getStatusCode().value();
+        }
+        return "ServiceNow integration failed (" + ex.getClass().getSimpleName() + ")";
+    }
+
+    private String remoteValue(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Object raw = map.containsKey("value") ? map.get("value") : map.get("display_value");
+            return raw == null ? "" : String.valueOf(raw).trim();
+        }
+        return value == null ? "" : String.valueOf(value).trim();
     }
  private String str(Map<String,Object> m,String k){Object v=m.get(k);return v==null?null:String.valueOf(v);}private void apply(ChangeRequest c,Map<String,Object> m,boolean required){set(m,"shortDescription",c::setShortDescription);set(m,"detailedDescription",c::setDetailedDescription);set(m,"requestedBy",c::setRequestedBy);set(m,"requesterEmail",c::setRequesterEmail);set(m,"department",c::setDepartment);set(m,"impact",c::setImpact);set(m,"affectedCi",c::setAffectedCi);set(m,"businessJustification",c::setBusinessJustification);set(m,"implementationPlan",c::setImplementationPlan);set(m,"rollbackPlan",c::setRollbackPlan);set(m,"testPlan",c::setTestPlan);set(m,"riskDescription",c::setRiskDescription);set(m,"businessImpact",c::setBusinessImpact);set(m,"technicalImpact",c::setTechnicalImpact);set(m,"riskMitigationPlan",c::setRiskMitigationPlan);    if(m.get("changeType")!=null)c.setChangeType(ChangeType.valueOf(str(m,"changeType").toUpperCase()));
     if(m.get("category")!=null)c.setCategory(ChangeCategory.valueOf(str(m,"category").toUpperCase()));

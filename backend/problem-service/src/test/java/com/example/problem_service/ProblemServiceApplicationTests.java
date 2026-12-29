@@ -2,6 +2,7 @@ package com.example.problem_service;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 import com.example.problem_service.entity.Problem;
@@ -40,8 +41,14 @@ class ProblemServiceApplicationTests {
         p.setTitle("Oracle cursor leak");
         p.setDescription("High memory consumption in core banking DB");
         p.setPriority("high");
-        when(serviceNowClient.createProblem(any())).thenReturn(Map.of("number", "PRB0041234"));
-        when(repository.save(any(Problem.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(serviceNowClient.createProblem(any())).thenReturn(Map.of("number", "PRB0041234", "sys_id", "0123456789abcdef0123456789abcdef"));
+        when(serviceNowClient.getProblem("0123456789abcdef0123456789abcdef"))
+                .thenReturn(Map.of("number", "PRB0041234", "sys_id", "0123456789abcdef0123456789abcdef", "state", "101"));
+        when(repository.save(any(Problem.class))).thenAnswer(inv -> {
+            Problem saved = inv.getArgument(0);
+            if (saved.getId() == null) saved.setId(123L);
+            return saved;
+        });
 
         // Act
         Problem saved = problemService.createProblem(p);
@@ -50,6 +57,8 @@ class ProblemServiceApplicationTests {
         assertEquals("OPEN", saved.getStatus());
         assertEquals("HIGH", saved.getPriority());
         assertEquals("PRB0041234", saved.getProblemNumber());
+        assertEquals("0123456789abcdef0123456789abcdef", saved.getServicenowSysId());
+        assertEquals("SYNCED", saved.getServicenowSyncStatus());
     }
 
     @Test
@@ -66,7 +75,34 @@ class ProblemServiceApplicationTests {
         // Assert
         assertEquals("OPEN", saved.getStatus());
         assertEquals("MEDIUM", saved.getPriority());
-        verify(repository).save(p);
+        assertEquals("FAILED", saved.getServicenowSyncStatus());
+        verify(repository, times(2)).save(p);
+    }
+
+    @Test
+    void syncProblem_existingMappingReadsAndTransitionsWithoutCreatingDuplicate() {
+        Problem p = new Problem();
+        p.setId(7L);
+        p.setServicenowSysId("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        p.setStatus("INVESTIGATION");
+        p.setTitle("Existing issue");
+        p.setAssignedTo("alex@example.test");
+        when(repository.findById(7L)).thenReturn(Optional.of(p));
+        when(serviceNowClient.getProblem(p.getServicenowSysId())).thenReturn(
+                Map.of("sys_id", p.getServicenowSysId(), "number", "PRB0040007",
+                        "state", "103", "assigned_to", "remote-user-sys-id"));
+        when(serviceNowClient.transitionProblem(eq(p.getServicenowSysId()), any())).thenReturn(
+                Map.of("sys_id", p.getServicenowSysId(), "number", "PRB0040007"));
+        when(repository.save(any(Problem.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Problem result = problemService.syncProblem(7L);
+
+        assertEquals("SYNCED", result.getServicenowSyncStatus());
+        assertEquals("PRB0040007", result.getProblemNumber());
+        verify(serviceNowClient).transitionProblem(eq(p.getServicenowSysId()),
+                org.mockito.ArgumentMatchers.argThat(payload -> "103".equals(payload.get("state"))
+                        && "alex@example.test".equals(payload.get("assigned_to"))));
+        verify(serviceNowClient, never()).createProblem(any());
     }
 
     @Test

@@ -88,7 +88,7 @@ export const LiventoServiceNowView: React.FC<LiventoServiceNowViewProps> = ({
                 ServiceNow Integration Boundary
               </div>
               <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-                Target Instance: <code>https://dev426011.service-now.com</code> · Egress Port 8089
+                Target Instance: <code>https://dev530722.service-now.com</code> · Egress Port 8089
               </div>
             </div>
 

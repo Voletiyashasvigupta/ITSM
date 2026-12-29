@@ -83,10 +83,10 @@ const PROBLEM_RESOLUTION_CODES = [
 ]
 
 const KNOWN_PROBLEM_FLOWS: Record<string, string> = {
-  '8d8a63022ffc17107528118a6fa4e3c7': 'Problem Investigation & RCA Workflow',
-  'f6c352532f309f107528118a6fa4e33d': 'Auto-Resolve Incidents from Fixed Problem',
-  'c71f7f4f2f7c1f107528118a6fa4e35f': 'Create Normal Change from Problem Fix',
-  '1edb73c32f7c1f107528118a6fa4e3e0': 'Auto-Create & Link Problem from Incidents',
+  'c09e453f835d975001e0b9c6feaad34b': 'Problem Investigation & RCA Workflow',
+  '63ff0df3839d975001e0b9c6feaad30d': 'Auto-Resolve Incidents from Fixed Problem',
+  '0cc449fb831d975001e0b9c6feaad3b1': 'Create Normal Change from Problem Fix',
+  'b6a8c1f3835d975001e0b9c6feaad3bd': 'Auto-Create & Link Problem from Incidents',
 }
 
 export const ProblemLifecycleDialog: React.FC<ProblemLifecycleDialogProps> = ({

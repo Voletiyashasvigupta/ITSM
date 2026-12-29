@@ -59,7 +59,12 @@ public class Problem {
 
     private String createdBy;
     private String createdByUserId;
+    @Column(name = "servicenow_sys_id", length = 32)
     private String servicenowSysId;
+    @Column(name = "servicenow_sync_status", length = 24)
+    private String servicenowSyncStatus;
+    @Column(name = "servicenow_sync_error", length = 500)
+    private String servicenowSyncError;
 
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
@@ -266,5 +271,21 @@ public class Problem {
 
     public void setServicenowSysId(String v) {
         servicenowSysId = v;
+    }
+
+    public String getServicenowSyncStatus() {
+        return servicenowSyncStatus;
+    }
+
+    public void setServicenowSyncStatus(String v) {
+        servicenowSyncStatus = v;
+    }
+
+    public String getServicenowSyncError() {
+        return servicenowSyncError;
+    }
+
+    public void setServicenowSyncError(String v) {
+        servicenowSyncError = v != null && v.length() > 500 ? v.substring(0, 500) : v;
     }
 }

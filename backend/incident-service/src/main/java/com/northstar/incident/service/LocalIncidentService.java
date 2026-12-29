@@ -338,6 +338,16 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
             return sync(id, actor, support);
         }
 
+        // A missing idempotency key makes retry unsafe: a prior remote create may have
+        // succeeded even when the response was lost. Never issue another POST in that case.
+        if (incident.getCorrelationId() == null || incident.getCorrelationId().isBlank()) {
+            incident.setSyncStatus("FAILED");
+            incident.setSyncError("Retry blocked: no correlation ID is available for duplicate prevention");
+            incidents.save(incident);
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Retry blocked because this incident has no safe ServiceNow idempotency key");
+        }
+
         try {
             Map<String, Object> snPayload = new HashMap<>();
             snPayload.put("short_description", incident.getShortDescription());
@@ -354,9 +364,15 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
             }
 
             Map<String, Object> snResponse = serviceNowClient.createIncident(snPayload);
-            if (snResponse != null && snResponse.get("number") != null) {
+            if (snResponse != null && snResponse.get("number") != null
+                    && snResponse.get("sys_id") != null && !String.valueOf(snResponse.get("sys_id")).isBlank()) {
                 String num = String.valueOf(snResponse.get("number"));
                 String externalId = String.valueOf(snResponse.get("sys_id"));
+                Map<String, Object> readBack = serviceNowClient.getIncident(externalId);
+                if (readBack == null || !externalId.equalsIgnoreCase(String.valueOf(readBack.get("sys_id")))) {
+                    throw new IllegalStateException("ServiceNow Incident read-back did not verify the created mapping");
+                }
+                if (readBack.get("number") != null) num = String.valueOf(readBack.get("number"));
                 incident.setIncidentNumber(num);
                 incident.setExternalLink(externalId, "servicenow");
                 incident.setSyncStatus("SYNCED");
@@ -373,7 +389,7 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
             int attempts = incident.getSyncAttempts() != null ? incident.getSyncAttempts() + 1 : 1;
             incident.setSyncAttempts(attempts);
             incident.setSyncStatus(attempts >= 5 ? "FAILED" : "PENDING_RETRY");
-            incident.setSyncError(ex.getMessage() != null ? ex.getMessage() : ex.toString());
+            incident.setSyncError("ServiceNow retry failed (" + ex.getClass().getSimpleName() + ")");
             incidents.save(incident);
 
             comments.save(new IncidentCommentEntity(id, actor,
@@ -567,7 +583,8 @@ class LocalIncidentServiceImpl implements LocalIncidentService {
                 incident.getCreatedAt(),
                 incident.getUpdatedAt(),
                 incident.getAssignmentGroup(),
-                incident.getSyncStatus() != null ? incident.getSyncStatus() : "SYNCED",
+                incident.getSyncStatus() != null ? incident.getSyncStatus()
+                        : (incident.getExternalId() == null || incident.getExternalId().isBlank() ? "UNMAPPED" : "SYNCED"),
                 incident.getSyncError(),
                 incident.getParentIncidentId(),
                 incident.getParentIncidentId() == null ? null : incidents.findById(incident.getParentIncidentId())

@@ -11,7 +11,7 @@ import java.util.Set;
  * Shared workflow policy helper aligning local request validation, routing, and ServiceNow sync
  * with both active ServiceNow Flow Designer workflows:
  * <ul>
- *   <li>{@code Northstar - Service Catalog Request Fulfillment} ({@code 2de5cb8e2fb817107528118a6fa4e345})</li>
+ *   <li>{@code Northstar - Service Catalog Request Fulfillment} ({@code ab8e4efb8355d75001e0b9c6feaad3b2})</li>
  *   <li>{@code North-star: Asset Request Automation} ({@code 8e2298fe2f3c1b107528118a6fa4e306})</li>
  * </ul>
  */

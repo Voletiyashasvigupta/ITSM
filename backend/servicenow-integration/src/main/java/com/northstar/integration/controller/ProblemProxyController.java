@@ -27,9 +27,9 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @RequestMapping("/integration/problems")
 public class ProblemProxyController {
-    private static final String FLOW_PROBLEM_TRIAGE = "8d8a63022ffc17107528118a6fa4e3c7";
-    private static final String FLOW_AUTO_RESOLVE_INCIDENTS = "f6c352532f309f107528118a6fa4e33d";
-    private static final String FLOW_AUTO_CREATE_CHANGE = "c71f7f4f2f7c1f107528118a6fa4e35f";
+    private static final String FLOW_PROBLEM_TRIAGE = "c09e453f835d975001e0b9c6feaad34b";
+    private static final String FLOW_AUTO_RESOLVE_INCIDENTS = "63ff0df3839d975001e0b9c6feaad30d";
+    private static final String FLOW_AUTO_CREATE_CHANGE = "0cc449fb831d975001e0b9c6feaad3b1";
 
     private static final Map<String, String> STATE_LABELS_TO_CODES = Map.ofEntries(
             Map.entry("new", "101"),
@@ -89,17 +89,14 @@ public class ProblemProxyController {
         if (!JwtIdentityHelper.isManagerOrAdmin(verified) && !JwtIdentityHelper.isInternalService(verified)) {
             sanitized.remove("opened_by");
         }
-        Map<String, Object> created = client.invokeUnifiedItsmWrite("POST", "/problems", sanitized, verified.getTokenValue());
+        Map<String, Object> created = client.createProblem(sanitized, verified.getTokenValue());
         String sysId = extractValue(created.get("sys_id"));
-        if (!sysId.isBlank()) {
-            waitForFlowCompletion(sysId, FLOW_PROBLEM_TRIAGE);
-            try {
-                return getProblem(verified, sysId);
-            } catch (Exception ignored) {
-                return created;
-            }
+        if (sysId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "ServiceNow Problem response did not include a sys_id");
         }
-        return created;
+        waitForFlowCompletion(sysId, FLOW_PROBLEM_TRIAGE);
+        return getProblem(verified, sysId);
     }
 
     /**

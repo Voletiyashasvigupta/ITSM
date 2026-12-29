@@ -5,7 +5,7 @@ spring:
     name: servicenow-integration
 security:
   jwt:
-    secret: ${JWT_SIGNING_SECRET:lrsOqxVRR53Tv6VUOZ4ZRW4G4mI5FlU0ODDQUvua6o-lcBbdH_2zuzTbzhg5mDik}
+    secret: ${JWT_SIGNING_SECRET}
     issuer: ${JWT_ISSUER_URI:northstar-auth}
     audience: ${JWT_AUDIENCE:northstar-portal}
 servicenow:
@@ -15,6 +15,8 @@ servicenow:
   token-uri: ${SERVICENOW_TOKEN_URI:}
   username: ${SERVICENOW_USERNAME:}
   password: ${SERVICENOW_PASSWORD:}
+  itsm-api-base-path: ${SERVICENOW_ITSM_API_BASE_PATH:}
+  problem-api-base-path: ${SERVICENOW_PROBLEM_API_BASE_PATH:}
 eureka:
   client:
     service-url:

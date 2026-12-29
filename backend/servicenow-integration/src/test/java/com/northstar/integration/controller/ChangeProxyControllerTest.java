@@ -67,7 +67,9 @@ class ChangeProxyControllerTest {
 
     @Test
     void createChange_managerRole_mapsAssignmentGroupAndDelegatesToServiceNow() throws Exception {
-        when(client.invokeUnifiedItsmWrite(eq("POST"), eq("/changes"), anyMap(), any()))
+        when(client.createChange(anyMap(), any()))
+                .thenReturn(Map.of("sys_id", "chg-1", "number", "CHG0040999"));
+        when(client.invokeUnifiedItsmGet(eq("/changes/chg-1"), any()))
                 .thenReturn(Map.of("sys_id", "chg-1", "number", "CHG0040999"));
 
         mockMvc.perform(post("/integration/changes")
@@ -79,9 +81,7 @@ class ChangeProxyControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.number").value("CHG0040999"));
 
-        verify(client).invokeUnifiedItsmWrite(
-                eq("POST"),
-                eq("/changes"),
+        verify(client).createChange(
                 argThat(map -> "4a3a63ce2fbc17107528118a6fa4e326".equals(map.get("assignment_group"))
                         && "Hardware".equals(map.get("category"))
                         && !map.containsKey("requested_by")

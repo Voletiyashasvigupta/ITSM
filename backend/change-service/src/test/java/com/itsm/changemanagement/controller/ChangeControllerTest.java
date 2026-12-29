@@ -22,7 +22,12 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-@WebMvcTest(value = ChangeController.class, properties = "app.security.open-access=true")
+@WebMvcTest(value = ChangeController.class, properties = {
+        "app.security.open-access=true",
+        "security.jwt.secret=test-secret-with-at-least-thirty-two-bytes",
+        "security.jwt.issuer=northstar-auth",
+        "security.jwt.audience=northstar-portal"
+})
 @Import(SecurityConfig.class)
 class ChangeControllerTest {
 

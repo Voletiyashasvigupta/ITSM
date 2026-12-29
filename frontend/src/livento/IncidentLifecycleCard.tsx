@@ -67,9 +67,9 @@ const snDisp = (field: unknown): string => {
 }
 
 const KNOWN_FLOW_NAMES: Record<string, string> = {
-  eee5cb8e2fb817107528118a6fa4e3b0: 'Automated Incident Triage & Routing',
-  affdf58b2fb8db107528118a6fa4e35a: 'Auto-Close Resolved Incident',
-  '1edb73c32f7c1f107528118a6fa4e3e0': 'Auto-Create & Link Problem',
+  '4d7481fb831d975001e0b9c6feaad34c': 'Automated Incident Triage & Routing',
+  fecb5db783dd975001e0b9c6feaad3f6: 'Auto-Close Resolved Incident',
+  b6a8c1f3835d975001e0b9c6feaad3bd: 'Auto-Create & Link Problem',
 }
 
 const formatTimestamp = (value?: string): string => {

@@ -22,6 +22,8 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientResponseException;
 
 /**
  * Client for synchronizing registered and updated portal users with ServiceNow.
@@ -32,6 +34,7 @@ import org.springframework.web.client.RestClient;
 @Component
 public class ServiceNowUserSyncClient {
     private static final Logger log = LoggerFactory.getLogger(ServiceNowUserSyncClient.class);
+    private static final int MAX_TRANSIENT_ATTEMPTS = 3;
     private final RestClient restClient;
     private final JwtEncoder jwtEncoder;
     private final String issuer;
@@ -56,6 +59,13 @@ public class ServiceNowUserSyncClient {
         this.jwtEncoder = jwtEncoder;
         this.issuer = issuer;
         this.audience = audience;
+    }
+
+    ServiceNowUserSyncClient(RestClient restClient) {
+        this.restClient = restClient;
+        this.jwtEncoder = null;
+        this.issuer = "northstar-auth";
+        this.audience = "northstar-portal";
     }
 
     /**
@@ -87,27 +97,6 @@ public class ServiceNowUserSyncClient {
     }
 
     /**
-     * Retrieves user identity, group memberships, and effective roles directly from ServiceNow.
-     */
-    public Map<String, Object> getUserIdentity(String identifier) {
-        if (identifier == null || identifier.isBlank()) return Collections.emptyMap();
-        try {
-            String token = buildServiceToken();
-            var spec = restClient.get()
-                    .uri("/users/{identifier}/identity", identifier.trim());
-            if (token != null) {
-                spec = spec.header("Authorization", "Bearer " + token);
-            }
-            Map<String, Object> body = spec.retrieve()
-                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
-            return body != null ? body : Collections.emptyMap();
-        } catch (Exception ex) {
-            log.warn("Could not retrieve ServiceNow identity for {}: {}", identifier, ex.getMessage());
-            return Collections.emptyMap();
-        }
-    }
-
-    /**
      * Synchronously provisions or updates a user in ServiceNow {@code sys_user} and group/role tables,
      * returning the mapped ServiceNow {@code userSysId} and sync status.
      */
@@ -119,33 +108,54 @@ public class ServiceNowUserSyncClient {
             String role,
             String orgGroup,
             String managerUsername) {
-        try {
-            Map<String, Object> payload = new HashMap<>();
-            payload.put("username", username);
-            payload.put("fullName", fullName != null ? fullName : username);
-            payload.put("email", email != null ? email : "");
-            payload.put("employeeId", employeeId != null ? employeeId : "");
-            payload.put("role", role != null ? role : "EMPLOYEE");
-            payload.put("orgGroup", orgGroup != null ? orgGroup : "GENERAL");
-            payload.put("managerUsername", managerUsername != null ? managerUsername : "");
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("username", username);
+        payload.put("fullName", fullName != null ? fullName : username);
+        payload.put("email", email != null ? email : "");
+        payload.put("employeeId", employeeId != null ? employeeId : "");
+        payload.put("role", role != null ? role : "EMPLOYEE");
+        payload.put("orgGroup", orgGroup != null ? orgGroup : "GENERAL");
+        payload.put("managerUsername", managerUsername != null ? managerUsername : "");
 
-            String token = buildServiceToken();
-            var spec = restClient.post()
-                    .uri("/users")
-                    .contentType(MediaType.APPLICATION_JSON);
-            if (token != null) {
-                spec = spec.header("Authorization", "Bearer " + token);
+        String token = buildServiceToken();
+        for (int attempt = 1; attempt <= MAX_TRANSIENT_ATTEMPTS; attempt++) {
+            try {
+                var spec = restClient.post()
+                        .uri("/users")
+                        .contentType(MediaType.APPLICATION_JSON);
+                if (token != null) spec = spec.header("Authorization", "Bearer " + token);
+                Map<String, Object> resp = spec.body(payload)
+                        .retrieve()
+                        .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+                String status = resp == null ? "FAILED" : String.valueOf(resp.getOrDefault("status", "FAILED"));
+                log.info("ServiceNow user sync completed with status {}", status);
+                return resp != null ? resp : Collections.emptyMap();
+            } catch (RestClientResponseException ex) {
+                if (!ex.getStatusCode().is5xxServerError() || attempt == MAX_TRANSIENT_ATTEMPTS) {
+                    log.warn("ServiceNow user sync stopped after HTTP {}", ex.getStatusCode().value());
+                    return Map.of("status", "FAILED", "error",
+                            "ServiceNow user sync returned HTTP " + ex.getStatusCode().value());
+                }
+                log.warn("ServiceNow user sync received transient HTTP {}; retry {}/{}",
+                        ex.getStatusCode().value(), attempt, MAX_TRANSIENT_ATTEMPTS - 1);
+            } catch (ResourceAccessException ex) {
+                if (attempt == MAX_TRANSIENT_ATTEMPTS) {
+                    log.warn("ServiceNow user sync exhausted transient connection retries");
+                    return Map.of("status", "FAILED", "error", "ServiceNow user sync connection failed");
+                }
+                log.warn("ServiceNow user sync connection failed; retry {}/{}", attempt, MAX_TRANSIENT_ATTEMPTS - 1);
+            } catch (Exception ex) {
+                log.warn("ServiceNow user sync stopped after {}", ex.getClass().getSimpleName());
+                return Map.of("status", "FAILED", "error", "ServiceNow user sync failed");
             }
-            Map<String, Object> resp = spec
-                    .body(payload)
-                    .retrieve()
-                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
-            log.info("ServiceNow user sync succeeded for {}: {}", username, resp);
-            return resp != null ? resp : Collections.emptyMap();
-        } catch (Exception ex) {
-            log.warn("Could not sync user {} to ServiceNow: {}", username, ex.getMessage());
-            return Map.of("status", "FAILED", "error", ex.getMessage() != null ? ex.getMessage() : "Sync failed");
+            try {
+                Thread.sleep(150L * attempt);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return Map.of("status", "FAILED", "error", "ServiceNow user sync retry interrupted");
+            }
         }
+        return Map.of("status", "FAILED", "error", "ServiceNow user sync failed");
     }
 
     /**

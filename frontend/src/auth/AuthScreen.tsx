@@ -30,8 +30,6 @@ type QuickFillAccount = {
   accent?: 'cab' | 'head' | 'default'
 }
 
-const DEFAULT_DEMO_PASSWORD = 'NorthstarLocal2026!'
-
 const QUICK_MANAGER_AND_HEAD_ACCOUNTS: QuickFillAccount[] = [
   { username: 'yashasvi', label: '👑 yashasvi (Admin + ITIL)', accent: 'head' },
   { username: 'sarah', label: '👔 sarah (VP / Main Manager)', accent: 'head' },
@@ -66,7 +64,7 @@ function deriveFirstNamePreview(fullName: string): string {
  * - Brand logo, Manrope typography, and DM Sans body.
  * - Rounded pill navigation for Sign In vs Register toggle.
  * - High-contrast Livento primary buttons and glassmorphism cards.
- * - Quick-fill chips for Admin, Main Managers, Department Heads, and Staff credentials.
+ * - Username shortcuts for Admin, Main Managers, Department Heads, and Staff accounts.
  * - Live enterprise feature highlights and ServiceNow status.
  */
 export default function AuthScreen() {
@@ -76,7 +74,7 @@ export default function AuthScreen() {
   const [username, setUsername] = useState('yashasvi')
   const [employeeId, setEmployeeId] = useState('')
   const [email, setEmail] = useState('')
-  const [password, setPassword] = useState(DEFAULT_DEMO_PASSWORD)
+  const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -94,7 +92,7 @@ export default function AuthScreen() {
       setPassword('')
     } else if (!username) {
       setUsername('yashasvi')
-      setPassword(DEFAULT_DEMO_PASSWORD)
+      setPassword('')
     }
   }
 
@@ -109,7 +107,7 @@ export default function AuthScreen() {
       } else {
         const reg = await register(fullName, email, password, username, employeeId)
         const assignedUsername = reg.username || username.trim().toLowerCase() || deriveFirstNamePreview(fullName)
-        setNotice(`Account created and synced! Username set to @${assignedUsername}. You can sign in right away.`)
+        setNotice(`Account created. Username set to @${assignedUsername}. You can sign in now.`)
         setMode('login')
         setUsername(assignedUsername)
         setPassword('')
@@ -121,11 +119,11 @@ export default function AuthScreen() {
     }
   }
 
-  const fillQuickCredentials = (user: string, pass: string) => {
+  const selectUsername = (user: string) => {
     setUsername(user)
-    setPassword(pass)
+    setPassword('')
     setError('')
-    setNotice(`Loaded demo credentials for @${user}`)
+    setNotice(`Selected @${user}. Enter that account's password to sign in.`)
   }
 
   const renderQuickChip = (account: QuickFillAccount) => {
@@ -135,7 +133,7 @@ export default function AuthScreen() {
       <Chip
         key={account.username}
         label={account.label}
-        onClick={() => fillQuickCredentials(account.username, DEFAULT_DEMO_PASSWORD)}
+        onClick={() => selectUsername(account.username)}
         clickable
         size="small"
         sx={{
@@ -401,9 +399,6 @@ export default function AuthScreen() {
                     <Typography sx={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
                       Password
                     </Typography>
-                    <span style={{ fontSize: 11, color: '#0284c7', fontWeight: 600, cursor: 'pointer' }} onClick={() => fillQuickCredentials('yashasvi', DEFAULT_DEMO_PASSWORD)}>
-                      Reset to Default
-                    </span>
                   </div>
                   <TextField
                     required

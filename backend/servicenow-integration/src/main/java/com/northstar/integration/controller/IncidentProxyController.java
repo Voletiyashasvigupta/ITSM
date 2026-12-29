@@ -60,13 +60,13 @@ public class IncidentProxyController {
 
     private static final Map<String, String> UNASSIGNED_GROUP_LEAD_USERNAMES = Map.of(
             "service desk tier 1", "aarav",
-            "b03a23ce2fbc17107528118a6fa4e371", "aarav",
+            "3b2ae4778359975001e0b9c6feaad3c4", "aarav",
             "core banking dba", "neha",
-            "a23a63ce2fbc17107528118a6fa4e34a", "neha",
+            "beca68b78359975001e0b9c6feaad35f", "neha",
             "network operations lead", "rohan",
-            "653a23ce2fbc17107528118a6fa4e3b0", "rohan",
+            "533ae0778359975001e0b9c6feaad34a", "rohan",
             "hardware support specialist", "daniel",
-            "4a3a63ce2fbc17107528118a6fa4e326", "daniel"
+            "3aca68b78359975001e0b9c6feaad35c", "daniel"
     );
 
     private final ServiceNowApiClient client;
@@ -102,18 +102,15 @@ public class IncidentProxyController {
             sanitized.remove("caller_id");
             sanitized.remove("opened_by");
         }
-        Map<String, Object> created = client.invokeUnifiedItsmWrite("POST", "/incidents", sanitized, verified.getTokenValue());
+        Map<String, Object> created = client.createIncidentInUnifiedItsm(sanitized, verified.getTokenValue());
         Object sysIdObj = extractValue(created.get("sys_id"));
         if (sysIdObj != null && !String.valueOf(sysIdObj).isBlank()) {
             String sysId = String.valueOf(sysIdObj);
-            waitForFlowCompletion(sysId, "eee5cb8e2fb817107528118a6fa4e3b0");
-            try {
-                return getIncident(verified, sysId);
-            } catch (Exception ignored) {
-                return created;
-            }
+            waitForFlowCompletion(sysId, "4d7481fb831d975001e0b9c6feaad34c");
+            return getIncident(verified, sysId);
         }
-        return created;
+        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                "ServiceNow Incident response did not include a sys_id");
     }
 
     /**
@@ -211,7 +208,7 @@ public class IncidentProxyController {
         Map<String, Object> res = client.invokeUnifiedItsmWrite(
                 "POST", "/incidents/" + sysId + "/transition", patch, verified.getTokenValue());
         if ("6".equals(stateCode)) {
-            waitForFlowCompletion(sysId, "affdf58b2fb8db107528118a6fa4e35a");
+            waitForFlowCompletion(sysId, "fecb5db783dd975001e0b9c6feaad3f6");
             try {
                 return getIncidentLifecycle(verified, sysId);
             } catch (Exception ignored) {

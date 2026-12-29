@@ -10,6 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -37,20 +38,39 @@ public class ServiceNowProblemClient {
      * Submits a problem payload to ServiceNow with the caller's Bearer JWT.
      */
     public Map<String, Object> createProblem(Map<String, Object> payload) {
-        try {
-            var spec = restClient.post()
-                    .uri("/problems")
-                    .contentType(MediaType.APPLICATION_JSON);
-            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-            if (auth != null && auth.getCredentials() instanceof String token && !token.isBlank()) {
-                spec = spec.header("Authorization", "Bearer " + token);
-            }
-            return spec.body(payload)
-                    .retrieve()
-                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
-        } catch (Exception ex) {
-            log.warn("ServiceNow problem creation skipped or failed (falling back to local): {}", ex.getMessage());
-            return null;
+        return restClient.post()
+                .uri("/problems")
+                .headers(headers -> addBearer(headers))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .retrieve()
+                .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    /** Reads a remote mapping through the caller-ACL-scoped integration proxy. */
+    public Map<String, Object> getProblem(String sysId) {
+        return restClient.get()
+                .uri("/problems/{sysId}", sysId)
+                .headers(this::addBearer)
+                .retrieve()
+                .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    /** Applies a ServiceNow Problem Model transition through the secured Scripted REST proxy. */
+    public Map<String, Object> transitionProblem(String sysId, Map<String, Object> payload) {
+        return restClient.post()
+                .uri("/problems/{sysId}/transition", sysId)
+                .headers(this::addBearer)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .retrieve()
+                .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    private void addBearer(org.springframework.http.HttpHeaders headers) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth instanceof JwtAuthenticationToken jwt && jwt.getToken() != null) {
+            headers.setBearerAuth(jwt.getToken().getTokenValue());
         }
     }
 }

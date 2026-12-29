@@ -1,0 +1,84 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: northstar-itsm
+  labels:
+    app.kubernetes.io/part-of: northstar-itsm
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: itsm-shared-config
+  namespace: northstar-itsm
+data:
+  EUREKA_URL: "http://service-registry:8761/eureka/"
+  EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+  AUTH_SERVICE_URL: "http://auth-service:8088"
+  SERVICENOW_INTEGRATION_URL: "http://servicenow-integration:8089/integration"
+  JWT_ISSUER_URI: "northstar-auth"
+  JWT_AUDIENCE: "northstar-portal"
+  BOOTSTRAP_ADMIN_USERNAME: "yashasvi"
+  BOOTSTRAP_ADMIN_EMAIL: "admin@northstar.local"
+  BOOTSTRAP_ADMIN_NAME: "Yashasvi"
+  PORTAL_IMPERSONATION_ENABLED: "true"
+  OPEN_ACCESS: "true"
+  REDIS_HOST: "redis"
+  REDIS_PORT: "6379"
+  RABBITMQ_HOST: "rabbitmq"
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USER: "northstar"
+  MYSQL_USER: "root"
+  CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://localhost:3001,http://localhost:5173,http://localhost:80,http://localhost,http://127.0.0.1:3000,http://127.0.0.1:3001,http://127.0.0.1:80,http://127.0.0.1"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mysql-init-sql
+  namespace: northstar-itsm
+data:
+  init-db.sql: |
+    CREATE DATABASE IF NOT EXISTS `northstar_auth`
+      CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS `northstar_incident_service`
+      CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS `northstar_request_service`
+      CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS `problem_db`
+      CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    CREATE DATABASE IF NOT EXISTS `change_management`
+      CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+    GRANT ALL PRIVILEGES ON `northstar_auth`.* TO 'root'@'%';
+    GRANT ALL PRIVILEGES ON `northstar_incident_service`.* TO 'root'@'%';
+    GRANT ALL PRIVILEGES ON `northstar_request_service`.* TO 'root'@'%';
+    GRANT ALL PRIVILEGES ON `problem_db`.* TO 'root'@'%';
+    GRANT ALL PRIVILEGES ON `change_management`.* TO 'root'@'%';
+    FLUSH PRIVILEGES;
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-nginx-conf
+  namespace: northstar-itsm
+data:
+  default.conf: |
+    server {
+      listen 80;
+      server_name _;
+      root /usr/share/nginx/html;
+      index index.html;
+
+      location /api/ {
+        proxy_pass http://api-gateway:8080;
+        proxy_http_version 1.1;
+        proxy_read_timeout 60s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Correlation-ID $request_id;
+      }
+
+      location / {
+        try_files $uri $uri/ /index.html;
+      }
+    }

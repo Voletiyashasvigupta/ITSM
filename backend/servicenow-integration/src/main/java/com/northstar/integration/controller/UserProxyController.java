@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * REST controller for proxying idempotent user identity, role/group membership,
@@ -53,20 +55,8 @@ public class UserProxyController {
 
         // 1. Deduplicate: check email first (reliable unique identifier), then user_name, then employee_number
         String userSysId = null;
-        try {
-            Map<String, Object> existing = null;
-            if (!email.isBlank()) {
-                List<Map<String, Object>> byEmail = client.queryRecords("sys_user", "email=" + email, 1);
-                if (!byEmail.isEmpty()) existing = byEmail.get(0);
-            }
-            if (existing == null && !username.isBlank()) {
-                existing = client.getUserByUsername(username);
-            }
-            if (existing == null && !employeeId.isBlank()) {
-                List<Map<String, Object>> byEmp = client.queryRecords("sys_user", "employee_number=" + employeeId, 1);
-                if (!byEmp.isEmpty()) existing = byEmp.get(0);
-            }
-            if (existing != null && existing.get("sys_id") != null) {
+        Map<String, Object> existing = findUniqueUser(email, username, employeeId);
+        if (existing != null && existing.get("sys_id") != null) {
                 userSysId = String.valueOf(existing.get("sys_id"));
                 Map<String, Object> updates = new HashMap<>();
                 String existingUserName = String.valueOf(existing.getOrDefault("user_name", "")).trim();
@@ -82,8 +72,7 @@ public class UserProxyController {
                 if (!updates.isEmpty()) {
                     client.updateRecord("sys_user", userSysId, updates);
                 }
-            }
-        } catch (Exception ignored) {}
+        }
 
         if (userSysId == null) {
             String firstName = fullName.contains(" ") ? fullName.substring(0, fullName.indexOf(' ')).trim() : fullName;
@@ -105,9 +94,15 @@ public class UserProxyController {
                 Map<String, Object> created = client.createRecord("sys_user", userPayload);
                 if (created != null && created.get("sys_id") != null) {
                     userSysId = String.valueOf(created.get("sys_id"));
+                } else {
+                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                            "ServiceNow sys_user creation did not return sys_id");
                 }
+            } catch (ResponseStatusException ex) {
+                throw ex;
             } catch (Exception ex) {
-                result.put("userCreationError", ex.getMessage());
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "ServiceNow sys_user creation failed");
             }
         }
         result.put("userSysId", userSysId);
@@ -117,7 +112,7 @@ public class UserProxyController {
         String targetGroupId = GROUP_SYS_IDS.getOrDefault(targetGroupKey, GROUP_SYS_IDS.get("GENERAL"));
         if (userSysId != null && targetGroupId != null) {
             try {
-                List<Map<String, Object>> existingMemberships = client.queryRecords(
+                List<Map<String, Object>> existingMemberships = client.queryRecordsStrict(
                         "sys_user_grmember", "user=" + userSysId + "^group=" + targetGroupId, 1);
                 if (existingMemberships.isEmpty()) {
                     Map<String, Object> memberPayload = new HashMap<>();
@@ -128,8 +123,11 @@ public class UserProxyController {
                 } else {
                     result.put("groupMemberSysId", existingMemberships.get(0).get("sys_id"));
                 }
+            } catch (ResponseStatusException ex) {
+                throw ex;
             } catch (Exception ex) {
-                result.put("groupAssignmentNote", ex.getMessage());
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "ServiceNow group membership sync failed");
             }
         }
 
@@ -146,6 +144,32 @@ public class UserProxyController {
 
         result.put("status", userSysId != null ? "SYNCED" : "FAILED");
         return result;
+    }
+
+    /** Performs strict dedupe reads; a failed lookup must never be treated as an empty result. */
+    private Map<String, Object> findUniqueUser(String email, String username, String employeeId) {
+        Map<String, Object> found = null;
+        if (!email.isBlank()) found = chooseUnique(found,
+                client.queryRecordsStrict("sys_user", "email=" + email, 2));
+        if (!username.isBlank()) found = chooseUnique(found,
+                client.queryRecordsStrict("sys_user", "user_name=" + username, 2));
+        if (!employeeId.isBlank()) found = chooseUnique(found,
+                client.queryRecordsStrict("sys_user", "employee_number=" + employeeId, 2));
+        return found;
+    }
+
+    private Map<String, Object> chooseUnique(Map<String, Object> current, List<Map<String, Object>> matches) {
+        if (matches.size() > 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Multiple ServiceNow users matched a synchronization identifier; no write was attempted");
+        }
+        if (matches.isEmpty()) return current;
+        Map<String, Object> match = matches.get(0);
+        if (current != null && !String.valueOf(current.get("sys_id")).equalsIgnoreCase(String.valueOf(match.get("sys_id")))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "ServiceNow username, email, and employee number resolve to different users");
+        }
+        return match;
     }
 
     /**

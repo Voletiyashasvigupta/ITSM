@@ -118,6 +118,36 @@ class LocalIncidentServiceTest {
     }
 
     @Test
+    void list_legacyIncidentWithoutRemoteMapping_reportsUnmapped() {
+        IncidentEntity entity = new IncidentEntity(
+                "INC0010101", "alex", "Software", null, null, null, "Portal",
+                "New", "3 - Low", "3 - Low", "4 - Low", null,
+                "Legacy local incident", "Existing record", "alex");
+        when(incidents.findByReporterIdOrderByCreatedAtDesc("alex")).thenReturn(List.of(entity));
+
+        List<IncidentResponse> result = service.list("alex", false);
+
+        assertEquals("UNMAPPED", result.get(0).syncStatus());
+    }
+
+    @Test
+    void retry_legacyIncidentWithoutCorrelationId_blocksRemoteWriteToPreventDuplicate() {
+        IncidentEntity entity = new IncidentEntity(
+                "INC0010199", "alex", "Network", null, null, null, "Portal",
+                "New", "3 - Low", "3 - Low", "4 - Low", null,
+                "Legacy local incident", "Existing record", "alex");
+        when(incidents.findById(entity.getId())).thenReturn(Optional.of(entity));
+        when(incidents.save(any(IncidentEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.retry(entity.getId(), "alex", false));
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        assertEquals("FAILED", entity.getSyncStatus());
+        verifyNoInteractions(serviceNowClient);
+    }
+
+    @Test
     void update_nonSupportUser_throwsForbidden() {
         // Arrange
         UUID id = UUID.randomUUID();

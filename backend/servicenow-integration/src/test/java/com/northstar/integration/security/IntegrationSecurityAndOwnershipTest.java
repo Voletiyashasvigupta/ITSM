@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -134,8 +137,12 @@ class IntegrationSecurityAndOwnershipTest {
      */
     @Test
     void employeeCannotSpoofIncidentOwnerOrCreateChange() throws Exception {
-        when(client.invokeUnifiedItsmWrite(eq("POST"), eq("/incidents"), anyMap(), any()))
-                .thenReturn(Map.of("sys_id", Map.of("value", "")));
+        when(client.createIncidentInUnifiedItsm(anyMap(), any()))
+                .thenReturn(Map.of("sys_id", "inc-employee-1"));
+        when(client.queryRecords(eq("sys_flow_context"), anyString(), anyInt(), anyBoolean()))
+                .thenReturn(List.of(Map.of("state", "COMPLETE")));
+        when(client.invokeUnifiedItsmGet(eq("/incidents/inc-employee-1"), any()))
+                .thenReturn(Map.of("sys_id", "inc-employee-1"));
 
         mvc.perform(post("/integration/incidents")
                         .with(jwt()
@@ -148,9 +155,7 @@ class IntegrationSecurityAndOwnershipTest {
                         .content("{\"short_description\":\"Printer down\",\"caller_id\":\"admin\",\"opened_by\":\"admin\"}"))
                 .andExpect(status().isOk());
 
-        verify(client).invokeUnifiedItsmWrite(
-                eq("POST"),
-                eq("/incidents"),
+        verify(client).createIncidentInUnifiedItsm(
                 argThat(map -> !map.containsKey("caller_id") && !map.containsKey("opened_by")),
                 any());
 
@@ -172,7 +177,9 @@ class IntegrationSecurityAndOwnershipTest {
      */
     @Test
     void managerCanCreateChange_andOwnershipFieldsAreStrippedBeforeForwarding() throws Exception {
-        when(client.invokeUnifiedItsmWrite(eq("POST"), eq("/changes"), anyMap(), any()))
+        when(client.createChange(anyMap(), any()))
+                .thenReturn(Map.of("sys_id", "chg-123"));
+        when(client.invokeUnifiedItsmGet(eq("/changes/chg-123"), any()))
                 .thenReturn(Map.of("sys_id", "chg-123"));
 
         mvc.perform(post("/integration/changes")
@@ -186,9 +193,7 @@ class IntegrationSecurityAndOwnershipTest {
                         .content("{\"short_description\":\"Firewall update\",\"requested_by\":\"other\",\"opened_by\":\"other\"}"))
                 .andExpect(status().isOk());
 
-        verify(client).invokeUnifiedItsmWrite(
-                eq("POST"),
-                eq("/changes"),
+        verify(client).createChange(
                 argThat(map -> !map.containsKey("requested_by") && !map.containsKey("opened_by")),
                 any());
     }

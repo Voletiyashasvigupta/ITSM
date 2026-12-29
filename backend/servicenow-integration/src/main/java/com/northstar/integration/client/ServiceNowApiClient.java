@@ -314,26 +314,152 @@ public class ServiceNowApiClient {
         return createRecord("incident", incidentPayload);
     }
 
+    /** Creates or reconciles an Incident through the caller-authorized Scripted REST API. */
+    public Map<String, Object> createIncidentInUnifiedItsm(Map<String, Object> payload, String callerJwt) {
+        Map<String, Object> normalized = new HashMap<>(payload);
+        if (normalized.get("assignment_group") != null
+                && String.valueOf(normalized.get("assignment_group")).isBlank()) {
+            normalized.remove("assignment_group");
+        }
+        Map<String, Object> existing = findExistingOrRejectAmbiguous("incident", normalized);
+        if (existing != null) {
+            return requireScriptedReadBack("incidents", existing, normalized, callerJwt, "Incident");
+        }
+        Map<String, Object> created = invokeUnifiedItsmWrite("POST", "/incidents", normalized, callerJwt);
+        return requireScriptedReadBack("incidents", created, normalized, callerJwt, "Incident");
+    }
+
     /**
      * Queries a ServiceNow table by correlation_id to enforce idempotency across retries.
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> getRecordByCorrelation(String table, String correlationId) {
         if (correlationId == null || correlationId.isBlank()) return null;
+        List<Map<String, Object>> matches = queryRecordsStrict(
+                table, "correlation_id=" + correlationId, 2);
+        if (matches.size() > 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Multiple ServiceNow records share the supplied correlation id");
+        }
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    /**
+     * Strict read used before idempotent writes. Unlike dashboard reads, a failed lookup must
+     * stop the write so a permission or network error cannot be mistaken for "no duplicate".
+     */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> queryRecordsStrict(String table, String query, int limit) {
+        requireConfiguration();
         try {
             String authHeader = buildAuthorizationHeader();
             Map<String, Object> body = restClient.get()
-                    .uri(properties.baseUrl() + "/api/now/table/" + table + "?sysparm_query=correlation_id=" + correlationId + "&sysparm_limit=1")
+                    .uri(uri -> uri.path("/api/now/table/" + table)
+                            .queryParam("sysparm_limit", limit)
+                            .queryParam("sysparm_fields", "sys_id,number,correlation_id,short_description,description,user_name,email,employee_number,user,group")
+                            .queryParam("sysparm_query", query)
+                            .build())
                     .headers(headers -> headers.set("Authorization", authHeader))
                     .retrieve()
                     .body(new ParameterizedTypeReference<Map<String, Object>>() {});
-            if (body != null && body.get("result") instanceof List<?> list && !list.isEmpty()) {
-                return (Map<String, Object>) list.get(0);
+            if (body != null && body.get("result") instanceof List<?> list) {
+                return (List<Map<String, Object>>) list;
             }
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "ServiceNow duplicate check returned an invalid response");
+        } catch (ResponseStatusException ex) {
+            throw ex;
         } catch (Exception ex) {
-            log.debug("Correlation check failed for table {} key {}: {}", table, correlationId, ex.getMessage());
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ServiceNow duplicate check failed; no write was attempted");
         }
-        return null;
+    }
+
+    private Map<String, Object> findExistingOrRejectAmbiguous(String table, Map<String, Object> payload) {
+        String correlationId = String.valueOf(payload.getOrDefault("correlation_id", "")).trim();
+        if (correlationId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "A stable correlation_id is required for retry-safe ServiceNow writes");
+        }
+        Map<String, Object> existing = getRecordByCorrelation(table, correlationId);
+        if (existing != null) return existing;
+
+        String shortDescription = String.valueOf(payload.getOrDefault("short_description", "")).trim();
+        if (shortDescription.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "short_description is required for duplicate verification");
+        }
+        if (shortDescription.contains("^") || shortDescription.contains("=")) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Cannot safely verify a legacy duplicate for this short_description");
+        }
+        List<Map<String, Object>> legacy = queryRecordsStrict(
+                table, "short_description=" + shortDescription, 2);
+        if (legacy.isEmpty()) return null;
+        if (legacy.size() != 1
+                || !shortDescription.equals(String.valueOf(legacy.get(0).get("short_description")))
+                || !String.valueOf(payload.getOrDefault("description", "")).trim()
+                        .equals(String.valueOf(legacy.get(0).getOrDefault("description", "")).trim())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "A possible legacy ServiceNow duplicate exists; automatic creation was stopped");
+        }
+        return legacy.get(0);
+    }
+
+    /**
+     * Confirms a preflight match or write response through the caller-authorized Scripted REST GET.
+     * Table API preflight uses the integration account and must never be returned directly to a portal caller.
+     */
+    private Map<String, Object> requireScriptedReadBack(
+            String collectionPath,
+            Map<String, Object> initial,
+            Map<String, Object> requested,
+            String callerJwt,
+            String recordType) {
+        String sysId = fieldText(initial == null ? null : initial.get("sys_id"));
+        if (sysId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "ServiceNow " + recordType + " response did not include a sys_id for read-back");
+        }
+        Object readResult = invokeUnifiedItsmGet("/" + collectionPath + "/" + sysId, callerJwt);
+        if (!(readResult instanceof Map<?, ?> readBack)) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "ServiceNow " + recordType + " read-back returned an invalid record");
+        }
+        String readBackSysId = fieldText(readBack.get("sys_id"));
+        if (!sysId.equalsIgnoreCase(readBackSysId)) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "ServiceNow " + recordType + " read-back sys_id did not match the write response");
+        }
+        String expectedCorrelation = fieldText(requested.get("correlation_id"));
+        if (!expectedCorrelation.isBlank()
+                && !expectedCorrelation.equals(fieldText(readBack.get("correlation_id")))) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "ServiceNow " + recordType + " read-back correlation_id did not match the request");
+        }
+        return (Map<String, Object>) readBack;
+    }
+
+    private static String fieldText(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Object nested = map.get("value");
+            return nested == null ? "" : String.valueOf(nested).trim();
+        }
+        return value == null ? "" : String.valueOf(value).trim();
+    }
+
+    private String scriptedApiUrl(String configuredPath, String settingName, String suffix) {
+        if (configuredPath == null || configuredPath.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    settingName + " is not configured with the published PDI Scripted REST API base path");
+        }
+        String path = configuredPath.trim();
+        if (!path.matches("^/api/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$")) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    settingName + " must be a confirmed ServiceNow API base path with no placeholders or URL suffix");
+        }
+        return properties.baseUrl().replaceAll("/+$", "")
+                + path.replaceAll("/+$", "") + suffix;
     }
 
     /**
@@ -713,7 +839,7 @@ public class ServiceNowApiClient {
      * Submits a new problem to the ServiceNow Table API, normalizing category/priority choices
      * and leaving blank assignment_group unset so automated Problem triage can route it.
      */
-    public Map<String, Object> createProblem(Map<String, Object> payload) {
+    public Map<String, Object> createProblem(Map<String, Object> payload, String callerJwt) {
         Map<String, Object> normalized = new HashMap<>(payload);
         Object rawGroup = normalized.get("assignment_group");
         if (rawGroup == null || String.valueOf(rawGroup).isBlank()) {
@@ -732,7 +858,10 @@ public class ServiceNowApiClient {
             }
         }
         normalized.putIfAbsent("active", true);
-        return createRecord("problem", normalized);
+        Map<String, Object> existing = findExistingOrRejectAmbiguous("problem", normalized);
+        Map<String, Object> initial = existing != null ? existing
+                : invokeUnifiedItsmWrite("POST", "/problems", normalized, callerJwt);
+        return requireScriptedReadBack("problems", initial, normalized, callerJwt, "Problem");
     }
 
     /**
@@ -753,7 +882,8 @@ public class ServiceNowApiClient {
         String authHeader = buildAuthorizationHeader();
         try {
             Map<String, Object> response = restClient.post()
-                    .uri(properties.baseUrl() + "/api/1579495/northstar_problem/" + sysId + "/transition")
+                    .uri(scriptedApiUrl(properties.problemApiBasePath(),
+                            "SERVICENOW_PROBLEM_API_BASE_PATH", "/" + sysId + "/transition"))
                     .headers(headers -> {
                         headers.set("Authorization", authHeader);
                         if (callerJwt != null && !callerJwt.isBlank()) {
@@ -783,7 +913,8 @@ public class ServiceNowApiClient {
         String authHeader = buildAuthorizationHeader();
         try {
             Map<String, Object> response = restClient.get()
-                    .uri(properties.baseUrl() + "/api/1579495/northstar_itsm" + relativePath)
+                    .uri(scriptedApiUrl(properties.itsmApiBasePath(),
+                            "SERVICENOW_ITSM_API_BASE_PATH", relativePath))
                     .headers(headers -> {
                         headers.set("Authorization", authHeader);
                         if (callerJwt != null && !callerJwt.isBlank()) {
@@ -811,8 +942,10 @@ public class ServiceNowApiClient {
         String authHeader = buildAuthorizationHeader();
         try {
             RestClient.RequestBodySpec spec = "PATCH".equalsIgnoreCase(method)
-                    ? restClient.patch().uri(properties.baseUrl() + "/api/1579495/northstar_itsm" + relativePath)
-                    : restClient.post().uri(properties.baseUrl() + "/api/1579495/northstar_itsm" + relativePath);
+                    ? restClient.patch().uri(scriptedApiUrl(properties.itsmApiBasePath(),
+                            "SERVICENOW_ITSM_API_BASE_PATH", relativePath))
+                    : restClient.post().uri(scriptedApiUrl(properties.itsmApiBasePath(),
+                            "SERVICENOW_ITSM_API_BASE_PATH", relativePath));
             Map<String, Object> response = spec
                     .headers(headers -> {
                         headers.set("Authorization", authHeader);
@@ -837,7 +970,7 @@ public class ServiceNowApiClient {
      * Submits a new change request to the ServiceNow Table API, explicitly mapping
      * {@code chg_model} so ServiceNow Change Models preserve Standard vs Normal vs Emergency types.
      */
-    public Map<String, Object> createChange(Map<String, Object> payload) {
+    public Map<String, Object> createChange(Map<String, Object> payload, String callerJwt) {
         Map<String, Object> normalized = new HashMap<>(payload);
         String cleanType = normalized.get("type") != null
                 ? String.valueOf(normalized.get("type")).trim().toLowerCase()
@@ -853,7 +986,10 @@ public class ServiceNowApiClient {
             default -> normalized.putIfAbsent("chg_model", "007c4001c343101035ae3f52c1d3aeb2");
         }
         normalized.putIfAbsent("active", true);
-        return createRecord("change_request", normalized);
+        Map<String, Object> existing = findExistingOrRejectAmbiguous("change_request", normalized);
+        Map<String, Object> initial = existing != null ? existing
+                : invokeUnifiedItsmWrite("POST", "/changes", normalized, callerJwt);
+        return requireScriptedReadBack("changes", initial, normalized, callerJwt, "Change");
     }
 
     private String extractServiceNowErrorMessage(RestClientResponseException ex) {

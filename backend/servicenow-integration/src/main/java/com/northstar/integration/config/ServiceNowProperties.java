@@ -1,6 +1,7 @@
 package com.northstar.integration.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 /**
  * Configuration record binding external ServiceNow connection properties from environment variables or configuration files.
@@ -20,7 +21,19 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @ConfigurationProperties(prefix = "servicenow")
 public record ServiceNowProperties(String baseUrl, String clientId, String clientSecret, String tokenUri,
-                                   String username, String password) {
+                                   String username, String password,
+                                   String itsmApiBasePath, String problemApiBasePath) {
+
+    /** Identifies the full record constructor as the configuration-properties binding target. */
+    @ConstructorBinding
+    public ServiceNowProperties {
+    }
+
+    /** Backward-compatible constructor for existing tests and non-Scripted-REST clients. */
+    public ServiceNowProperties(String baseUrl, String clientId, String clientSecret, String tokenUri,
+                                String username, String password) {
+        this(baseUrl, clientId, clientSecret, tokenUri, username, password, "", "");
+    }
 
     /**
      * Checks whether all mandatory ServiceNow connection properties are populated with non-blank values.

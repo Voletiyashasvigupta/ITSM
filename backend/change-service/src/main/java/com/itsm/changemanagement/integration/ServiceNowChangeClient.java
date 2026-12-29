@@ -38,20 +38,39 @@ public class ServiceNowChangeClient {
      * Submits a change request payload to ServiceNow with the caller's Bearer JWT.
      */
     public Map<String, Object> createChange(Map<String, Object> payload) {
-        try {
-            var spec = restClient.post()
-                    .uri("/changes")
-                    .contentType(MediaType.APPLICATION_JSON);
-            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-            if (auth instanceof JwtAuthenticationToken jwtAuth && jwtAuth.getToken() != null) {
-                spec = spec.header("Authorization", "Bearer " + jwtAuth.getToken().getTokenValue());
-            }
-            return spec.body(payload)
-                    .retrieve()
-                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
-        } catch (Exception ex) {
-            log.warn("ServiceNow change creation skipped or failed (falling back to local): {}", ex.getMessage());
-            return null;
+        return restClient.post()
+                .uri("/changes")
+                .headers(this::addBearer)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .retrieve()
+                .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    /** Reads a remote mapping through the caller-ACL-scoped integration proxy. */
+    public Map<String, Object> getChange(String sysId) {
+        return restClient.get()
+                .uri("/changes/{sysId}", sysId)
+                .headers(this::addBearer)
+                .retrieve()
+                .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    /** Reconciles one existing Change through the caller-scoped Scripted REST API. */
+    public Map<String, Object> updateChange(String sysId, Map<String, Object> payload) {
+        return restClient.patch()
+                .uri("/changes/{sysId}", sysId)
+                .headers(this::addBearer)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .retrieve()
+                .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    private void addBearer(org.springframework.http.HttpHeaders headers) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth instanceof JwtAuthenticationToken jwt && jwt.getToken() != null) {
+            headers.setBearerAuth(jwt.getToken().getTokenValue());
         }
     }
 }

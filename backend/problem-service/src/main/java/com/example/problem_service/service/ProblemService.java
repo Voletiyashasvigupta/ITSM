@@ -43,26 +43,138 @@ public class ProblemService {
     public Problem createProblem(Problem p) {
         p.setStatus("OPEN");
         p.setPriority(p.getPriority() == null ? "MEDIUM" : p.getPriority().toUpperCase());
+        p.setServicenowSyncStatus("PENDING");
+        return syncToServiceNow(repository.save(p));
+    }
 
+    /** Reconciles one existing local Problem without replacing a verified remote mapping. */
+    public Problem syncProblem(Long id) {
+        return syncToServiceNow(getProblemById(id));
+    }
+
+    private Problem syncToServiceNow(Problem problem) {
+        problem.setServicenowSyncStatus("PENDING");
+        problem.setServicenowSyncError(null);
         try {
-            Map<String, Object> snPayload = new HashMap<>();
-            snPayload.put("short_description", p.getTitle());
-            snPayload.put("description", p.getDescription() != null ? p.getDescription() : p.getTitle());
-            snPayload.put("category", p.getCategory() != null ? p.getCategory() : "Software");
-            Map<String, Object> snResponse = serviceNowClient.createProblem(snPayload);
-            if (snResponse != null && snResponse.get("number") != null) {
-                Object num = snResponse.get("number");
-                p.setProblemNumber(num instanceof Map<?, ?> m ? String.valueOf(m.get("display_value")) : String.valueOf(num));
-                Object sid = snResponse.get("sys_id");
-                if (sid != null) {
-                    p.setServicenowSysId(sid instanceof Map<?, ?> m ? String.valueOf(m.get("value")) : String.valueOf(sid));
+            Map<String, Object> remote;
+            String existingSysId = trim(problem.getServicenowSysId());
+            if (!existingSysId.isBlank()) {
+                remote = serviceNowClient.getProblem(existingSysId);
+                String readBackId = remoteValue(remote.get("sys_id"));
+                if (!existingSysId.equalsIgnoreCase(readBackId)) {
+                    throw new IllegalStateException("Existing ServiceNow Problem mapping did not match read-back");
+                }
+                Map<String, Object> updates = problemPayload(problem);
+                updates.remove("short_description");
+                updates.remove("description");
+                remote = serviceNowClient.transitionProblem(existingSysId, updates);
+                Map<String, Object> verified = serviceNowClient.getProblem(existingSysId);
+                if (!existingSysId.equalsIgnoreCase(remoteValue(verified.get("sys_id")))) {
+                    throw new IllegalStateException("ServiceNow Problem update read-back did not match mapping");
+                }
+                verifyProblemStateAndAssignment(problem, updates, verified);
+                remote = verified;
+            } else {
+                Map<String, Object> createPayload = problemPayload(problem);
+                createPayload.put("state", "101");
+                remote = serviceNowClient.createProblem(createPayload);
+                String createdSysId = remoteValue(remote == null ? null : remote.get("sys_id"));
+                if (createdSysId.isBlank()) {
+                    throw new IllegalStateException("ServiceNow Problem response did not include sys_id");
+                }
+                // Save the mapping before later lifecycle steps so a failed transition can retry safely.
+                problem.setServicenowSysId(createdSysId);
+                remote = serviceNowClient.getProblem(createdSysId);
+                if (!createdSysId.equalsIgnoreCase(remoteValue(remote.get("sys_id")))) {
+                    throw new IllegalStateException("ServiceNow Problem create read-back did not match");
+                }
+                verifyProblemStateAndAssignment(problem, createPayload, remote);
+                Map<String, Object> target = problemPayload(problem);
+                if (!"101".equals(String.valueOf(target.get("state")))) {
+                    serviceNowClient.transitionProblem(createdSysId, target);
+                    remote = serviceNowClient.getProblem(createdSysId);
+                    verifyProblemStateAndAssignment(problem, target, remote);
                 }
             }
-        } catch (Exception ignored) {
-            // Graceful fallback to local PRB numbering
+            String remoteNumber = remoteValue(remote.get("number"));
+            if (!remoteNumber.isBlank()) problem.setProblemNumber(remoteNumber);
+            problem.setServicenowSyncStatus("SYNCED");
+            problem.setServicenowSyncError(null);
+        } catch (Exception ex) {
+            problem.setServicenowSyncStatus("FAILED");
+            problem.setServicenowSyncError(safeSyncError(ex));
         }
+        return repository.save(problem);
+    }
 
-        return repository.save(p);
+    private void verifyProblemStateAndAssignment(Problem problem, Map<String, Object> requested,
+            Map<String, Object> readBack) {
+        String expectedState = trim(String.valueOf(requested.getOrDefault("state", "")));
+        if (!expectedState.isBlank() && !expectedState.equals(remoteValue(readBack.get("state")))) {
+            throw new IllegalStateException("ServiceNow Problem state did not persist after lifecycle transition");
+        }
+        if (requested.containsKey("assigned_to") && remoteValue(readBack.get("assigned_to")).isBlank()) {
+            throw new IllegalStateException("ServiceNow Problem assignee did not persist after lifecycle transition");
+        }
+    }
+
+    private Map<String, Object> problemPayload(Problem p) {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("short_description", p.getTitle());
+        payload.put("description", p.getDescription() != null ? p.getDescription() : p.getTitle());
+        payload.put("category", p.getCategory() != null ? p.getCategory() : "software");
+        payload.put("priority", p.getPriority() != null ? p.getPriority() : "3");
+        payload.put("correlation_id", "northstar-problem-" + p.getId());
+        payload.put("active", !List.of("RESOLVED", "CLOSED").contains(trim(p.getStatus()).toUpperCase()));
+        String assignee = !trim(p.getAssignedTo()).isBlank() ? trim(p.getAssignedTo())
+                : !trim(p.getAssignedEngineer()).isBlank() ? trim(p.getAssignedEngineer())
+                : trim(p.getAssignedAnalyst());
+        if (!assignee.isBlank()) payload.put("assigned_to", assignee);
+        String state = problemState(p.getStatus());
+        if (!state.isBlank()) payload.put("state", state);
+        if (p.getRootCause() != null && !p.getRootCause().isBlank()) payload.put("cause_notes", p.getRootCause());
+        if (p.getResolution() != null && !p.getResolution().isBlank()) payload.put("fix_notes", p.getResolution());
+        if (p.getWorkaround() != null && !p.getWorkaround().isBlank()) payload.put("workaround", p.getWorkaround());
+        if (p.getKnownError() != null && !p.getKnownError().isBlank()) payload.put("known_error", true);
+        if (p.getInvestigationNotes() != null && !p.getInvestigationNotes().isBlank()) {
+            payload.put("work_notes", p.getInvestigationNotes());
+        }
+        if ("RESOLVED".equalsIgnoreCase(p.getStatus())) payload.put("resolution_code", "fix_applied");
+        return payload;
+    }
+
+    private String problemState(String status) {
+        if (status == null) return "101";
+        return switch (status.trim().toUpperCase()) {
+            case "ASSIGNED" -> "102";
+            case "INVESTIGATION", "ROOT_CAUSE_IDENTIFIED" -> "103";
+            case "SOLUTION_IN_PROGRESS" -> "104";
+            case "RESOLVED" -> "106";
+            case "CLOSED" -> "107";
+            default -> "101";
+        };
+    }
+
+    private String remoteValue(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            Object raw = map.containsKey("value") ? map.get("value") : map.get("display_value");
+            return raw == null ? "" : String.valueOf(raw).trim();
+        }
+        return value == null ? "" : String.valueOf(value).trim();
+    }
+
+    private String trim(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private String safeSyncError(Exception ex) {
+        if (ex instanceof org.springframework.web.client.RestClientResponseException response) {
+            return "ServiceNow integration returned HTTP " + response.getStatusCode().value();
+        }
+        if (ex instanceof org.springframework.web.server.ResponseStatusException response) {
+            return "ServiceNow integration returned HTTP " + response.getStatusCode().value();
+        }
+        return "ServiceNow integration failed (" + ex.getClass().getSimpleName() + ")";
     }
 
     /**
@@ -131,7 +243,7 @@ public class ProblemService {
         if (analyst != null) p.setAssignedAnalyst(analyst);
         if (engineer != null) p.setAssignedEngineer(engineer);
         if (p.getStatus().equals("OPEN")) p.setStatus("ASSIGNED");
-        return repository.save(p);
+        return syncToServiceNow(repository.save(p));
     }
 
     /**
@@ -152,7 +264,7 @@ public class ProblemService {
         if (workaround != null) p.setWorkaround(workaround);
         if (knownError != null) p.setKnownError(knownError);
         if (status != null) p.setStatus(status.toUpperCase());
-        return repository.save(p);
+        return syncToServiceNow(repository.save(p));
     }
 
     /**
@@ -169,7 +281,7 @@ public class ProblemService {
         if (notes != null) p.setTechnicalNotes(notes);
         if (resolution != null) p.setResolution(resolution);
         if (status != null) p.setStatus(status.toUpperCase());
-        return repository.save(p);
+        return syncToServiceNow(repository.save(p));
     }
 
     /**
@@ -182,7 +294,7 @@ public class ProblemService {
     public Problem managerStatus(Long id, String status) {
         Problem p = getProblemById(id);
         p.setStatus(status.toUpperCase());
-        return repository.save(p);
+        return syncToServiceNow(repository.save(p));
     }
 
     /**
@@ -200,7 +312,7 @@ public class ProblemService {
         p.setPriority(updated.getPriority());
         p.setStatus(updated.getStatus());
         p.setAssignedTo(updated.getAssignedTo());
-        return repository.save(p);
+        return syncToServiceNow(repository.save(p));
     }
 
     /**

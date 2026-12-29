@@ -2,6 +2,7 @@ package com.example.problem_service.security;
 
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Value;
+import jakarta.annotation.PostConstruct;
 
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
@@ -37,6 +38,14 @@ public class JwtService {
 
     @Value("${jwt.audience:northstar-portal}")
     private String audience;
+
+    /** Fail startup when the required shared JWT secret is absent or too short. */
+    @PostConstruct
+    private void validateConfiguredSecret() {
+        if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
+            throw new IllegalStateException("JWT_SIGNING_SECRET must contain at least 32 bytes");
+        }
+    }
 
     /**
      * Resolves the SecretKey from either UTF-8 bytes or Base64 decoding.
