@@ -108,6 +108,22 @@ public class ServiceNowUserSyncClient {
             String role,
             String orgGroup,
             String managerUsername) {
+        return syncUser(username, fullName, email, employeeId, role, orgGroup, managerUsername, null);
+    }
+
+    /**
+     * Synchronously provisions or updates a user in ServiceNow {@code sys_user} and group/role tables,
+     * optionally passing the user's password during initial registration (never logged).
+     */
+    public Map<String, Object> syncUser(
+            String username,
+            String fullName,
+            String email,
+            String employeeId,
+            String role,
+            String orgGroup,
+            String managerUsername,
+            String password) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("username", username);
         payload.put("fullName", fullName != null ? fullName : username);
@@ -116,6 +132,9 @@ public class ServiceNowUserSyncClient {
         payload.put("role", role != null ? role : "EMPLOYEE");
         payload.put("orgGroup", orgGroup != null ? orgGroup : "GENERAL");
         payload.put("managerUsername", managerUsername != null ? managerUsername : "");
+        if (password != null && !password.isBlank()) {
+            payload.put("password", password);
+        }
 
         String token = buildServiceToken();
         for (int attempt = 1; attempt <= MAX_TRANSIENT_ATTEMPTS; attempt++) {
@@ -156,6 +175,45 @@ public class ServiceNowUserSyncClient {
             }
         }
         return Map.of("status", "FAILED", "error", "ServiceNow user sync failed");
+    }
+
+    /**
+     * Verifies user credentials against ServiceNow via servicenow-integration using an internal service JWT.
+     * Never logs or persists the supplied password.
+     */
+    public boolean verifyUserCredentials(String username, String email, String password) {
+        String cleanUser = username == null ? "" : username.trim();
+        String cleanEmail = email == null ? "" : email.trim();
+        if ((cleanUser.isBlank() && cleanEmail.isBlank()) || password == null || password.isBlank()) {
+            return false;
+        }
+        String token = buildServiceToken();
+        try {
+            var spec = restClient.post()
+                    .uri("/users/verify-credentials")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (token != null) spec = spec.header("Authorization", "Bearer " + token);
+            Map<String, Object> resp = spec.body(Map.of(
+                            "username", cleanUser,
+                            "email", cleanEmail,
+                            "password", password))
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            return resp != null && Boolean.TRUE.equals(resp.get("authenticated"));
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 401 || ex.getStatusCode().value() == 403) {
+                return false;
+            }
+            log.warn("ServiceNow credential check failed with HTTP {}", ex.getStatusCode().value());
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                    "ServiceNow authentication service is unavailable");
+        } catch (Exception ex) {
+            log.warn("ServiceNow credential check failed: {}", ex.getClass().getSimpleName());
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                    "ServiceNow authentication service is unavailable");
+        }
     }
 
     /**

@@ -29,6 +29,8 @@ export interface ProblemItem {
   assignmentGroup?: string
   assignment_group?: any
   assignedTo?: string
+  openedBy?: string
+  opened_by?: string
   workaround?: string
   cause_notes?: string
   rootCause?: string
@@ -314,6 +316,7 @@ export const LiventoProblemsView: React.FC<LiventoProblemsViewProps> = ({
               />
             </div>
 
+            {isManagerAdmin && (
             <button
               type="button"
               onClick={() => setOpenModal(true)}
@@ -323,6 +326,7 @@ export const LiventoProblemsView: React.FC<LiventoProblemsViewProps> = ({
               <AddRounded sx={{ fontSize: 16 }} />
               New Problem Ticket
             </button>
+            )}
           </div>
         </div>
 
@@ -336,6 +340,7 @@ export const LiventoProblemsView: React.FC<LiventoProblemsViewProps> = ({
                 <th>Priority</th>
                 <th>Assignee / Queue</th>
                 <th>State</th>
+                <th>Raised By</th>
                 <th>RFC / Workaround</th>
                 <th>Created</th>
                 <th>Action</th>
@@ -344,7 +349,7 @@ export const LiventoProblemsView: React.FC<LiventoProblemsViewProps> = ({
             <tbody>
               {filteredProblems.length === 0 ? (
                 <tr>
-                  <td colSpan={9} style={{ textAlign: 'center', padding: '2.5rem', color: '#94a3b8' }}>
+                  <td colSpan={10} style={{ textAlign: 'center', padding: '2.5rem', color: '#94a3b8' }}>
                     No Problem investigations match the current filter or search.
                   </td>
                 </tr>
@@ -400,6 +405,9 @@ export const LiventoProblemsView: React.FC<LiventoProblemsViewProps> = ({
                       </td>
                       <td>
                         <span className={`livento-status-pill ${stateInfo.color}`}>{stateInfo.label}</span>
+                      </td>
+                      <td style={{ fontSize: '0.78rem', color: '#334155', fontWeight: 600 }}>
+                        {prb.openedBy || prb.opened_by || '—'}
                       </td>
                       <td>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', alignItems: 'flex-start' }}>

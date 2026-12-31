@@ -46,92 +46,33 @@ public class UserProxyController {
         String role = String.valueOf(payload.getOrDefault("role", "EMPLOYEE")).trim().toUpperCase();
         String orgGroup = String.valueOf(payload.getOrDefault("orgGroup", "GENERAL")).trim().toUpperCase();
         String managerUsername = payload.get("managerUsername") != null ? String.valueOf(payload.get("managerUsername")).trim() : null;
+        String password = payload.get("password") != null ? String.valueOf(payload.get("password")) : null;
 
         if (username.isBlank() && email.isBlank()) {
             return Map.of("error", "Username or email is required");
         }
 
         Map<String, Object> result = new HashMap<>();
-
-        // 1. Deduplicate: check email first (reliable unique identifier), then user_name, then employee_number
-        String userSysId = null;
-        Map<String, Object> existing = findUniqueUser(email, username, employeeId);
-        if (existing != null && existing.get("sys_id") != null) {
-                userSysId = String.valueOf(existing.get("sys_id"));
-                Map<String, Object> updates = new HashMap<>();
-                String existingUserName = String.valueOf(existing.getOrDefault("user_name", "")).trim();
-                if (!username.isBlank() && !username.equalsIgnoreCase(existingUserName)) {
-                    updates.put("user_name", username);
-                }
-                if (!email.isBlank() && !email.equalsIgnoreCase(String.valueOf(existing.getOrDefault("email", "")).trim())) {
-                    updates.put("email", email);
-                }
-                if (!employeeId.isBlank() && String.valueOf(existing.getOrDefault("employee_number", "")).isBlank()) {
-                    updates.put("employee_number", employeeId);
-                }
-                if (!updates.isEmpty()) {
-                    client.updateRecord("sys_user", userSysId, updates);
-                }
-        }
-
-        if (userSysId == null) {
-            String firstName = fullName.contains(" ") ? fullName.substring(0, fullName.indexOf(' ')).trim() : fullName;
-            String lastName = fullName.contains(" ") ? fullName.substring(fullName.indexOf(' ') + 1).trim() : "";
-            if (firstName.isBlank()) firstName = username;
-
-            Map<String, Object> userPayload = new HashMap<>();
-            userPayload.put("user_name", username);
-            userPayload.put("first_name", firstName);
-            userPayload.put("last_name", lastName);
-            userPayload.put("name", fullName.isBlank() ? username : fullName);
-            userPayload.put("email", email);
-            if (!employeeId.isBlank()) {
-                userPayload.put("employee_number", employeeId);
-            }
-            userPayload.put("active", "true");
-
-            try {
-                Map<String, Object> created = client.createRecord("sys_user", userPayload);
-                if (created != null && created.get("sys_id") != null) {
-                    userSysId = String.valueOf(created.get("sys_id"));
-                } else {
-                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                            "ServiceNow sys_user creation did not return sys_id");
-                }
-            } catch (ResponseStatusException ex) {
-                throw ex;
-            } catch (Exception ex) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                        "ServiceNow sys_user creation failed");
-            }
-        }
-        result.put("userSysId", userSysId);
-
-        // 2. Map PortalRole & orgGroup to ServiceNow group idempotently (avoid duplicate sys_user_grmember rows)
         String targetGroupKey = resolveGroupKeyForRole(role, orgGroup);
         String targetGroupId = GROUP_SYS_IDS.getOrDefault(targetGroupKey, GROUP_SYS_IDS.get("GENERAL"));
-        if (userSysId != null && targetGroupId != null) {
-            try {
-                List<Map<String, Object>> existingMemberships = client.queryRecordsStrict(
-                        "sys_user_grmember", "user=" + userSysId + "^group=" + targetGroupId, 1);
-                if (existingMemberships.isEmpty()) {
-                    Map<String, Object> memberPayload = new HashMap<>();
-                    memberPayload.put("user", userSysId);
-                    memberPayload.put("group", targetGroupId);
-                    Map<String, Object> grMember = client.createRecord("sys_user_grmember", memberPayload);
-                    result.put("groupMemberSysId", grMember != null ? grMember.get("sys_id") : null);
-                } else {
-                    result.put("groupMemberSysId", existingMemberships.get(0).get("sys_id"));
-                }
-            } catch (ResponseStatusException ex) {
-                throw ex;
-            } catch (Exception ex) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                        "ServiceNow group membership sync failed");
-            }
-        }
 
-        // 3. Link manager if provided
+        // 1. Provision or update sys_user, password (on registration), snc_basic_auth_api_access role,
+        //    and group membership atomically via the hardened Northstar Scripted REST API.
+        Map<String, Object> provisioned = client.provisionUser(
+                username, fullName, email, employeeId, targetGroupId, password);
+        String userSysId = provisioned != null && provisioned.get("sys_id") != null
+                ? String.valueOf(provisioned.get("sys_id")).trim()
+                : null;
+        if (userSysId == null || userSysId.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "ServiceNow user provisioning did not return sys_id");
+        }
+        result.put("userSysId", userSysId);
+        result.put("created", Boolean.TRUE.equals(provisioned.get("created")));
+        result.put("passwordSet", Boolean.TRUE.equals(provisioned.get("password_set")));
+        result.put("apiAccessRoleAssigned", Boolean.TRUE.equals(provisioned.get("api_access_role_assigned")));
+
+        // 2. Link manager if provided
         if (userSysId != null && managerUsername != null && !managerUsername.isBlank()) {
             try {
                 Map<String, Object> mgrUser = client.getUserByUsername(managerUsername);
@@ -183,6 +124,18 @@ public class UserProxyController {
             return "CORPORATE";
         }
         return GROUP_SYS_IDS.containsKey(orgGroup) ? orgGroup : "GENERAL";
+    }
+
+    @PostMapping("/verify-credentials")
+    public Map<String, Object> verifyCredentials(@RequestBody Map<String, Object> payload) {
+        String username = String.valueOf(payload.getOrDefault("username", "")).trim();
+        String email = String.valueOf(payload.getOrDefault("email", "")).trim();
+        String password = String.valueOf(payload.getOrDefault("password", ""));
+        if ((username.isBlank() && email.isBlank()) || password.isBlank()) {
+            return Map.of("authenticated", false);
+        }
+        boolean ok = client.verifyUserCredentials(username, email, password);
+        return Map.of("authenticated", ok);
     }
 
     @GetMapping("/{username}")

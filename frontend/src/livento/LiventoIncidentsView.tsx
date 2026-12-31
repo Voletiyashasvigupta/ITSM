@@ -27,6 +27,8 @@ export interface IncidentItem {
   createdAt?: string
   urgency?: string
   impact?: string
+  linkedProblemId?: string
+  linkedProblemNumber?: string
 }
 
 const computeItilPriority = (impact: string, urgency: string): string => {
@@ -393,6 +395,22 @@ export const LiventoIncidentsView: React.FC<LiventoIncidentsViewProps> = ({
                             >
                               {inc.shortDescription || inc.title || 'System Alert'}
                             </div>
+                            {inc.linkedProblemNumber && (
+                              <span
+                                style={{
+                                  display: 'inline-block',
+                                  marginTop: 3,
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  color: '#6d28d9',
+                                  background: '#ede9fe',
+                                  padding: '1px 6px',
+                                  borderRadius: 9999,
+                                }}
+                              >
+                                {inc.linkedProblemNumber}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>

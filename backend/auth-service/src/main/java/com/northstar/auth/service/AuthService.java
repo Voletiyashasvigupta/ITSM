@@ -57,6 +57,9 @@ public class AuthService {
     private final String audience;
     private final long ttlMinutes;
 
+    @Value("${servicenow.auth-verify.enabled:${SERVICENOW_AUTH_VERIFY_ENABLED:false}}")
+    private boolean verifyServiceNowAuth;
+
     public AuthService(PortalUserRepository users, PasswordEncoder passwords, JwtEncoder jwtEncoder,
             ServiceNowUserSyncClient serviceNowSyncClient,
             @Value("${security.jwt.issuer}") String issuer,
@@ -94,7 +97,7 @@ public class AuthService {
             user.setOrgGroup(com.northstar.auth.entity.OrganizationalGroup.GENERAL);
             user.setServicenowSyncStatus("PENDING");
             user = users.save(user);
-            syncAndPersistServiceNowMapping(user, null);
+            syncAndPersistServiceNowMapping(user, null, input.password());
             return new RegistrationResponse(
                     user.getId(),
                     user.getEmployeeId(),
@@ -126,8 +129,14 @@ public class AuthService {
         if (!user.isActive()) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Your account is disabled");
         }
+        if (verifyServiceNowAuth) {
+            boolean snOk = serviceNowSyncClient.verifyUserCredentials(
+                    user.getUsername(), user.getEmail(), input.password());
+            if (!snOk) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "ServiceNow authentication failed for this user");
+            }
+        }
 
-        // Login is based only on the MySQL user record; ServiceNow availability cannot block it.
         return issueToken(user, null);
     }
 
@@ -480,6 +489,10 @@ public class AuthService {
      * Provisions the ServiceNow reference for a MySQL portal user; this mapping never authenticates the user.
      */
     private void syncAndPersistServiceNowMapping(PortalUser user, String managerUsername) {
+        syncAndPersistServiceNowMapping(user, managerUsername, null);
+    }
+
+    private void syncAndPersistServiceNowMapping(PortalUser user, String managerUsername, String password) {
         String grp = user.getOrgGroup() != null ? user.getOrgGroup().name() : "GENERAL";
         String roleName = user.getRole() != null ? user.getRole().name() : "EMPLOYEE";
         Map<String, Object> syncResp = serviceNowSyncClient.syncUser(
@@ -489,7 +502,8 @@ public class AuthService {
                 user.getEmployeeId(),
                 roleName,
                 grp,
-                managerUsername);
+                managerUsername,
+                password);
         if (syncResp != null && syncResp.get("userSysId") != null && !String.valueOf(syncResp.get("userSysId")).isBlank()) {
             user.setServicenowSysId(String.valueOf(syncResp.get("userSysId")));
             user.setServicenowSyncStatus("SYNCED");

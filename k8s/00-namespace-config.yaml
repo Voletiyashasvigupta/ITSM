@@ -24,6 +24,7 @@ data:
   OPEN_ACCESS: "true"
   SERVICENOW_ITSM_API_BASE_PATH: "/api/2363127/northstar_itsm"
   SERVICENOW_PROBLEM_API_BASE_PATH: "/api/2363127/northstar_problem"
+  SERVICENOW_AUTH_VERIFY_ENABLED: "true"
   REDIS_HOST: "redis"
   REDIS_PORT: "6379"
   RABBITMQ_HOST: "rabbitmq"

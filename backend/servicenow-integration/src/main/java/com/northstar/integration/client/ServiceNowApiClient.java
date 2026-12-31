@@ -1153,6 +1153,112 @@ public class ServiceNowApiClient {
     }
 
     /**
+     * Provisions or updates a portal user in ServiceNow via the Northstar Scripted REST API
+     * ({@code POST /users/provision}), which deduplicates {@code sys_user}, optionally sets the
+     * user's password, assigns {@code snc_basic_auth_api_access}, and adds group membership.
+     * Never logs or returns the supplied password.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> provisionUser(
+            String username,
+            String fullName,
+            String email,
+            String employeeId,
+            String groupSysId,
+            String password) {
+        requireConfiguration();
+        String url = scriptedApiUrl(properties.itsmApiBasePath(),
+                "SERVICENOW_ITSM_API_BASE_PATH", "/users/provision");
+        String authHeader = buildAuthorizationHeader();
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("username", username == null ? "" : username.trim());
+        payload.put("fullName", fullName == null ? "" : fullName.trim());
+        payload.put("email", email == null ? "" : email.trim().toLowerCase());
+        payload.put("employeeId", employeeId == null ? "" : employeeId.trim());
+        payload.put("groupSysId", groupSysId == null ? "" : groupSysId.trim());
+        if (password != null && !password.isBlank()) {
+            payload.put("password", password);
+        }
+        try {
+            Map<String, Object> body = restClient.post()
+                    .uri(url)
+                    .headers(headers -> {
+                        headers.set("Authorization", authHeader);
+                        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+                    })
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            if (body != null && body.get("result") instanceof Map<?, ?> result) {
+                return (Map<String, Object>) result;
+            }
+            return body != null ? body : Collections.emptyMap();
+        } catch (RestClientResponseException ex) {
+            log.warn("ServiceNow user provisioning returned HTTP {}", ex.getStatusCode().value());
+            throw new ResponseStatusException(ex.getStatusCode(),
+                    "ServiceNow user provisioning failed: " + extractServiceNowErrorMessage(ex));
+        } catch (ResourceAccessException ex) {
+            log.warn("ServiceNow user provisioning connection failed");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ServiceNow user provisioning unavailable");
+        }
+    }
+
+    /**
+     * Verifies a user's credentials against ServiceNow via the Northstar Scripted REST API
+     * ({@code POST /auth/verify}), which runs {@code GlideUser.authenticate} under the
+     * {@code northstar.integration} service account so ServiceNow's Basic Auth restriction
+     * for interactive users stays enforced.
+     * Never logs or persists the supplied password.
+     */
+    public boolean verifyUserCredentials(String username, String email, String password) {
+        String cleanUser = username == null ? "" : username.trim();
+        String cleanEmail = email == null ? "" : email.trim().toLowerCase();
+        if ((cleanUser.isBlank() && cleanEmail.isBlank()) || password == null || password.isBlank()) {
+            return false;
+        }
+        requireConfiguration();
+        String url = scriptedApiUrl(properties.itsmApiBasePath(),
+                "SERVICENOW_ITSM_API_BASE_PATH", "/auth/verify");
+        String authHeader = buildAuthorizationHeader();
+        try {
+            Map<String, Object> body = restClient.post()
+                    .uri(url)
+                    .headers(headers -> {
+                        headers.set("Authorization", authHeader);
+                        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+                    })
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(Map.of(
+                            "username", cleanUser,
+                            "email", cleanEmail,
+                            "password", password))
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<Map<String, Object>>() {});
+            if (body == null) {
+                return false;
+            }
+            Object resultObj = body.get("result");
+            if (resultObj instanceof Map<?, ?> resultMap) {
+                return Boolean.TRUE.equals(resultMap.get("authenticated"));
+            }
+            return Boolean.TRUE.equals(body.get("authenticated"));
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 401 || ex.getStatusCode().value() == 403) {
+                return false;
+            }
+            log.warn("ServiceNow credential verification returned HTTP {}", ex.getStatusCode().value());
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ServiceNow credential verification unavailable");
+        } catch (ResourceAccessException ex) {
+            log.warn("ServiceNow credential verification connection failed");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "ServiceNow credential verification unavailable");
+        }
+    }
+
+    /**
      * Asserts that ServiceNow credentials and URLs are configured.
      *
      * <p><b>Purpose:</b> Fails fast with HTTP 503 if the service has not been supplied with ServiceNow credentials.

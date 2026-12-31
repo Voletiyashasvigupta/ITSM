@@ -183,9 +183,10 @@ NorthstarItsmApiHelper.prototype = {
     /* ---------- Incidents ---------- */
     listIncidents: function(auth, request, response) {
         var gr = new GlideRecordSecure('incident');
-        if (!auth.isManagerOrSupport) {
+        if (!auth.isAdmin) {
             var qc = gr.addQuery('caller_id', auth.user.sys_id);
             qc.addOrCondition('opened_by', auth.user.sys_id);
+            qc.addOrCondition('assigned_to', auth.user.sys_id);
         }
         gr.orderByDesc('sys_created_on');
         gr.setLimit(this.getLimit(request, 50, 100));
@@ -237,8 +238,117 @@ NorthstarItsmApiHelper.prototype = {
         }
         var id = gr.insert();
         if (!id) return this.sendError(response, 400, 'Incident creation rejected by ServiceNow policy or ACL.');
+        this._stampOpenedBy('incident', id, auth.user.sys_id);
+        gr.get(id);
+        this._autoLinkCategoryProblem(auth, gr);
         gr.get(id);
         this.sendResult(response, this.toMap(gr, this.INC_FIELDS, true), 201);
+    },
+
+    _stampOpenedBy: function(tableName, sysId, userSysId) {
+        if (!tableName || !sysId || !userSysId) return;
+        try {
+            var fix = new GlideRecord(tableName);
+            if (fix.get(sysId) && fix.isValidField('opened_by')) {
+                fix.setValue('opened_by', userSysId);
+                fix.autoSysFields(false);
+                fix.setWorkflow(false);
+                fix.update();
+            }
+        } catch (ex) {
+            gs.warn('NorthstarItsmApiHelper._stampOpenedBy failed: ' + ex);
+        }
+    },
+
+    /**
+     * Auto-creates (or reuses) a Problem when 2+ open incidents share the same category
+     * (any priority/criticality) and links all unlinked open incidents via u_problem_id.
+     */
+    _autoLinkCategoryProblem: function(auth, newIncGr) {
+        try {
+            var cat = String(newIncGr.getValue('category') || '').trim().toLowerCase();
+            if (!cat || !newIncGr.isValidField('u_problem_id')) return;
+
+            var q = new GlideRecordSecure('incident');
+            q.addQuery('active', true);
+            q.addQuery('category', cat);
+            q.addQuery('state', 'NOT IN', '6,7,8');
+            q.orderByDesc('sys_created_on');
+            q.setLimit(50);
+            q.query();
+
+            var unlinkedIds = [];
+            var incNumbers = [];
+            var existingPrbId = '';
+            var targetAssignedTo = String(newIncGr.getValue('assigned_to') || '').trim();
+            var targetAssignmentGroup = String(newIncGr.getValue('assignment_group') || '').trim();
+            while (q.next()) {
+                incNumbers.push(String(q.getValue('number') || ''));
+                if (!targetAssignedTo) targetAssignedTo = String(q.getValue('assigned_to') || '').trim();
+                if (!targetAssignmentGroup) targetAssignmentGroup = String(q.getValue('assignment_group') || '').trim();
+                var linked = String(q.getValue('u_problem_id') || '').trim();
+                if (linked) {
+                    if (!existingPrbId) existingPrbId = linked;
+                } else {
+                    unlinkedIds.push(q.getUniqueValue());
+                }
+            }
+            if (incNumbers.length < 2) return;
+
+            var prbId = existingPrbId;
+            if (!prbId) {
+                var openPrb = new GlideRecordSecure('problem');
+                openPrb.addQuery('active', true);
+                openPrb.addQuery('category', cat);
+                openPrb.addQuery('state', 'NOT IN', '106,107');
+                openPrb.orderByDesc('sys_created_on');
+                openPrb.setLimit(1);
+                openPrb.query();
+                if (openPrb.next()) {
+                    prbId = openPrb.getUniqueValue();
+                }
+            }
+            if (!prbId) {
+                var prb = new GlideRecordSecure('problem');
+                prb.initialize();
+                var catLabel = cat.charAt(0).toUpperCase() + cat.slice(1);
+                prb.setValue('short_description', 'Recurring ' + catLabel + ' Incidents (Auto-Linked)');
+                prb.setValue('description', 'Auto-created because 2+ open incidents share category "' + cat + '": ' + incNumbers.join(', '));
+                prb.setValue('category', cat);
+                prb.setValue('impact', String(newIncGr.getValue('impact') || '2'));
+                prb.setValue('urgency', String(newIncGr.getValue('urgency') || '2'));
+                prb.setValue('opened_by', auth.user.sys_id);
+                if (targetAssignedTo) prb.setValue('assigned_to', targetAssignedTo);
+                if (targetAssignmentGroup) prb.setValue('assignment_group', targetAssignmentGroup);
+                prbId = prb.insert() || '';
+                if (prbId) this._stampOpenedBy('problem', prbId, auth.user.sys_id);
+            } else if (targetAssignedTo || targetAssignmentGroup) {
+                var prbUpd = new GlideRecordSecure('problem');
+                if (prbUpd.get(prbId)) {
+                    var changed = false;
+                    if (targetAssignedTo && String(prbUpd.getValue('assigned_to') || '') !== targetAssignedTo) {
+                        prbUpd.setValue('assigned_to', targetAssignedTo);
+                        changed = true;
+                    }
+                    if (targetAssignmentGroup && String(prbUpd.getValue('assignment_group') || '') !== targetAssignmentGroup) {
+                        prbUpd.setValue('assignment_group', targetAssignmentGroup);
+                        changed = true;
+                    }
+                    if (changed) prbUpd.update();
+                }
+            }
+            if (!prbId) return;
+
+            for (var i = 0; i < unlinkedIds.length; i++) {
+                var upd = new GlideRecordSecure('incident');
+                if (upd.get(unlinkedIds[i]) && !upd.getValue('u_problem_id')) {
+                    upd.setValue('u_problem_id', prbId);
+                    upd.update();
+                }
+            }
+        } catch (ex) {
+            gs.warn('NorthstarItsmApiHelper._autoLinkCategoryProblem failed: ' + ex);
+        }
     },
 
     getIncident: function(auth, sysId, response) {
@@ -366,6 +476,7 @@ NorthstarItsmApiHelper.prototype = {
         gr.setValue('opened_by', auth.user.sys_id);
         var id = gr.insert();
         if (!id) return this.sendError(response, 400, 'Problem creation rejected by policy or ACL.');
+        this._stampOpenedBy('problem', id, auth.user.sys_id);
         gr.get(id);
         this.sendResult(response, this.toMap(gr, this.PRB_FIELDS, true), 201);
     },
@@ -526,6 +637,7 @@ NorthstarItsmApiHelper.prototype = {
         }
         var id = gr.insert();
         if (!id) return this.sendError(response, 400, 'Change request creation rejected by policy or ACL.');
+        this._stampOpenedBy('change_request', id, auth.user.sys_id);
         gr.get(id);
         this.sendResult(response, this.toMap(gr, this.CHG_FIELDS, true), 201);
     },
