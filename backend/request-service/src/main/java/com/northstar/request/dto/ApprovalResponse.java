@@ -22,5 +22,22 @@ public record ApprovalResponse(
     String decision,
     String comment,
     Instant createdAt,
-    Instant decidedAt
-) {}
+    Instant decidedAt,
+    String approvalSource
+) {
+    /** Backward-compatible constructor defaulting approvalSource to MANUAL. */
+    public ApprovalResponse(
+        UUID id,
+        UUID requestId,
+        String requestNumber,
+        String serviceName,
+        String requesterId,
+        String approverId,
+        String decision,
+        String comment,
+        Instant createdAt,
+        Instant decidedAt
+    ) {
+        this(id, requestId, requestNumber, serviceName, requesterId, approverId, decision, comment, createdAt, decidedAt, "MANUAL");
+    }
+}

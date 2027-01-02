@@ -59,6 +59,7 @@ public class JwtSecurityConfiguration {
             Converter<Jwt, AbstractAuthenticationToken> jwtAuthenticationConverter) {
         return http.csrf(ServerHttpSecurity.CsrfSpec::disable)
                 .authorizeExchange(exchange -> exchange
+                        .pathMatchers(org.springframework.http.HttpMethod.OPTIONS, "/**").permitAll()
                         .pathMatchers("/actuator/health/**", "/api/auth/login", "/api/auth/register").permitAll()
                         .pathMatchers("/api/admin/**", "/api/auth/admin/**", "/api/integration/status")
                         .hasAnyRole("ADMIN", "MANAGER_ADMIN")

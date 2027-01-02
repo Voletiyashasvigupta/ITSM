@@ -94,7 +94,18 @@ type AuthValue = {
   apiFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 }
 
-/** Storage key for the active JWT access token in sessionStorage. */
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
+
+function resolveApiUrl(input: RequestInfo | URL): RequestInfo | URL {
+  if (API_BASE_URL && typeof input === 'string' && input.startsWith('/api/')) {
+    return `${API_BASE_URL}${input}`
+  }
+  return input
+}
+
+/**
+ * Storage key for the active JWT access token in sessionStorage.
+ */
 const TOKEN_KEY = 'northstar.access-token'
 /** Storage key for the original administrator session during user impersonation. */
 const IMPERSONATION_KEY = 'northstar.impersonation.original-session'
@@ -141,8 +152,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const token = sessionStorage.getItem(TOKEN_KEY)
     if (token) headers.set('Authorization', `Bearer ${token}`)
     if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-    const response = await fetch(input, { ...init, headers })
-    if (response.status === 401 && token) {
+    const response = await fetch(resolveApiUrl(input), { ...init, headers })
+    const reqUrl = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url
+    const isIntegrationCall = reqUrl.includes('/api/integration/')
+    if (response.status === 401 && token && !isIntegrationCall) {
       sessionStorage.removeItem(TOKEN_KEY)
       setUser(null)
     }
@@ -175,7 +188,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       loading,
       apiFetch,
       login: async (username, password) => {
-        const response = await fetch('/api/auth/login', {
+        const response = await fetch(resolveApiUrl('/api/auth/login'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username: username.trim(), password }),
@@ -188,7 +201,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(result.user)
       },
       register: async (fullName, email, password, username, employeeId) => {
-        const response = await fetch('/api/auth/register', {
+        const response = await fetch(resolveApiUrl('/api/auth/register'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

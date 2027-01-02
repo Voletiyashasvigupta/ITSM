@@ -42,6 +42,30 @@ public class ApprovalsController {
     }
 
     /**
+     * Retrieves requests personally approved by the currently logged-in approver (manual approvals only).
+     */
+    @GetMapping("/approved-by-me")
+    public List<?> approvedByMe(@AuthenticationPrincipal Jwt jwt) {
+        return approvals.approvedByMe(jwt.getSubject());
+    }
+
+    /**
+     * Retrieves requests personally rejected by the currently logged-in approver.
+     */
+    @GetMapping("/rejected-by-me")
+    public List<?> rejectedByMe(@AuthenticationPrincipal Jwt jwt) {
+        return approvals.rejectedByMe(jwt.getSubject());
+    }
+
+    /**
+     * Retrieves system-generated auto-approved requests visible to the caller.
+     */
+    @GetMapping("/auto")
+    public List<?> autoApproved(@AuthenticationPrincipal Jwt jwt) {
+        return approvals.autoApproved(jwt.getSubject(), RequestController.isAdmin(jwt), RequestController.isManager(jwt));
+    }
+
+    /**
      * Retrieves a specific approval record by ID.
      */
     @GetMapping("/{id}")

@@ -5,6 +5,7 @@ import { LiventoIncidentsView } from './LiventoIncidentsView'
 import { LiventoCatalogView } from './LiventoCatalogView'
 import { LiventoRequestsView } from './LiventoRequestsView'
 import { LiventoApprovalsView } from './LiventoApprovalsView'
+import { LiventoMyRecordsView } from './LiventoMyRecordsView'
 import { LiventoServiceNowView } from './LiventoServiceNowView'
 import { LiventoChangesView } from './LiventoChangesView'
 import { LiventoProblemsView } from './LiventoProblemsView'
@@ -191,10 +192,26 @@ export const LiventoAppShell: React.FC<LiventoAppShellProps> = ({
       )
     }
 
+    if (active === 'My Records') {
+      return (
+        <LiventoMyRecordsView
+          user={user}
+          requestsList={requestsList}
+          incidentsList={incidentsList}
+          problemsList={problemsList}
+          changesList={changesList}
+          onOpenRequest={onOpenRequest}
+          onOpenIncident={onOpenIncident}
+          onNavigate={setActive}
+        />
+      )
+    }
+
     if (active === 'Approvals') {
       return (
         <LiventoApprovalsView
           approvals={approvalsList}
+          currentUserId={user.id}
           onApprove={onApprove || (async () => {})}
           onReject={onReject || (async () => {})}
           onRefresh={onRefresh}

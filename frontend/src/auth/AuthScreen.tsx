@@ -3,7 +3,6 @@ import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   IconButton,
   InputAdornment,
@@ -24,35 +23,6 @@ import ShoppingCartRounded from '@mui/icons-material/ShoppingCartRounded'
 import BoltRounded from '@mui/icons-material/BoltRounded'
 import { useAuth } from './AuthContext'
 
-type QuickFillAccount = {
-  username: string
-  label: string
-  accent?: 'cab' | 'head' | 'default'
-}
-
-const QUICK_MANAGER_AND_HEAD_ACCOUNTS: QuickFillAccount[] = [
-  { username: 'yashasvi', label: '👑 yashasvi (Admin + ITIL)', accent: 'head' },
-  { username: 'sarah', label: '👔 sarah (VP / Main Manager)', accent: 'head' },
-  { username: 'sanchit', label: '🛡️ sanchit (CAB Head)', accent: 'cab' },
-  { username: 'sravanthi', label: '🛡️ sravanthi (CAB Head)', accent: 'cab' },
-  { username: 'neha', label: '🗄️ neha (Core Banking DBA Head)', accent: 'head' },
-  { username: 'rohan', label: '🌐 rohan (Network Ops Head)', accent: 'head' },
-  { username: 'daniel', label: '🖥️ daniel (Hardware Support Head)', accent: 'head' },
-  { username: 'aarav', label: '🎧 aarav (Service Desk Head)', accent: 'head' },
-  { username: 'liam', label: '📦 liam (Asset Mgmt Head)', accent: 'head' },
-  { username: 'monica', label: '⚙️ monica (Operations Head)', accent: 'head' },
-  { username: 'rachel', label: '💬 rachel (Support Dept Head)', accent: 'head' },
-  { username: 'michael', label: '📈 michael (Sales Dept Head)', accent: 'head' },
-  { username: 'david2', label: '💰 david2 (Finance · David Kim)', accent: 'head' },
-]
-
-const QUICK_TEAM_AND_EMPLOYEE_ACCOUNTS: QuickFillAccount[] = [
-  { username: 'david', label: '🔍 david (ITSM Analyst)' },
-  { username: 'emily', label: '🔧 emily (Asset Technician)' },
-  { username: 'alex', label: '💻 alex (Employee · Eng)' },
-  { username: 'priya', label: '🏦 priya (Employee · Ops)' },
-]
-
 function deriveFirstNamePreview(fullName: string): string {
   const firstToken = fullName.trim().split(/[\s._-]+/)[0] || ''
   return firstToken.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -71,7 +41,7 @@ export default function AuthScreen() {
   const { login, register } = useAuth()
   const [mode, setMode] = useState<'login' | 'register'>('login')
   const [fullName, setFullName] = useState('')
-  const [username, setUsername] = useState('yashasvi')
+  const [username, setUsername] = useState('')
   const [employeeId, setEmployeeId] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -90,8 +60,7 @@ export default function AuthScreen() {
       setUsername('')
       setEmployeeId('')
       setPassword('')
-    } else if (!username) {
-      setUsername('yashasvi')
+    } else {
       setPassword('')
     }
   }
@@ -117,35 +86,6 @@ export default function AuthScreen() {
     } finally {
       setBusy(false)
     }
-  }
-
-  const selectUsername = (user: string) => {
-    setUsername(user)
-    setPassword('')
-    setError('')
-    setNotice(`Selected @${user}. Enter that account's password to sign in.`)
-  }
-
-  const renderQuickChip = (account: QuickFillAccount) => {
-    const selected = username === account.username
-    const isCab = account.accent === 'cab'
-    return (
-      <Chip
-        key={account.username}
-        label={account.label}
-        onClick={() => selectUsername(account.username)}
-        clickable
-        size="small"
-        sx={{
-          fontWeight: 700,
-          fontSize: 11,
-          bgcolor: selected ? (isCab ? '#dcfce7' : '#e0f2fe') : '#ffffff',
-          color: selected ? (isCab ? '#15803d' : '#0284c7') : '#334155',
-          border: '1px solid',
-          borderColor: selected ? (isCab ? '#86efac' : '#7dd3fc') : '#e2e8f0',
-        }}
-      />
-    )
   }
 
   return (
@@ -612,40 +552,6 @@ export default function AuthScreen() {
               )}
             </Button>
           </Box>
-
-          {/* Quick Demo Credentials Fill Chips */}
-          {mode === 'login' && (
-            <div
-              style={{
-                marginTop: 24,
-                padding: '16px 18px',
-                background: '#f8fafc',
-                borderRadius: 16,
-                border: '1px solid #edf2f7',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: '#475569', letterSpacing: '0.4px', textTransform: 'uppercase' }}>
-                  Quick Fill Test Credentials
-                </span>
-                <span style={{ fontSize: 10, color: '#94a3b8' }}>Click to auto-populate</span>
-              </div>
-
-              <div style={{ fontSize: 10, fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: 6 }}>
-                Main Managers &amp; Department Heads
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, marginBottom: 12 }}>
-                {QUICK_MANAGER_AND_HEAD_ACCOUNTS.map(renderQuickChip)}
-              </div>
-
-              <div style={{ fontSize: 10, fontWeight: 700, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.4px', marginBottom: 6 }}>
-                ITSM Specialists &amp; Employees
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
-                {QUICK_TEAM_AND_EMPLOYEE_ACCOUNTS.map(renderQuickChip)}
-              </div>
-            </div>
-          )}
 
           {/* Footer Security Note */}
           <div style={{ textAlign: 'center', marginTop: 20 }}>

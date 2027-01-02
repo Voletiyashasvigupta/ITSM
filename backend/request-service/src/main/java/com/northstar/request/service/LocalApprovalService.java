@@ -42,6 +42,21 @@ public interface LocalApprovalService {
     List<ApprovalResponse> history(String actor, boolean isAdmin, boolean isManager);
 
     /**
+     * Lists requests personally approved by the caller (manual approvals only).
+     */
+    List<ApprovalResponse> approvedByMe(String actor);
+
+    /**
+     * Lists requests personally rejected by the caller.
+     */
+    List<ApprovalResponse> rejectedByMe(String actor);
+
+    /**
+     * Lists system-generated auto-approved requests visible to the caller.
+     */
+    List<ApprovalResponse> autoApproved(String actor, boolean isAdmin, boolean isManager);
+
+    /**
      * Retrieves a single approval record by ID.
      */
     ApprovalResponse get(UUID id, String actor, boolean isAdmin, boolean isManager);
@@ -179,6 +194,36 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
     }
 
     @Override
+    public List<ApprovalResponse> approvedByMe(String actor) {
+        return approvals.findByApproverIdOrderByCreatedAtDesc(actor).stream()
+                .filter(a -> "APPROVED".equalsIgnoreCase(a.getDecision()))
+                .map(this::view)
+                .filter(r -> !"SYSTEM_AUTO".equals(r.approvalSource()))
+                .toList();
+    }
+
+    @Override
+    public List<ApprovalResponse> rejectedByMe(String actor) {
+        return approvals.findByApproverIdOrderByCreatedAtDesc(actor).stream()
+                .filter(a -> "REJECTED".equalsIgnoreCase(a.getDecision()))
+                .map(this::view)
+                .toList();
+    }
+
+    @Override
+    public List<ApprovalResponse> autoApproved(String actor, boolean isAdmin, boolean isManager) {
+        return approvals.findAll().stream()
+                .filter(a -> !"PENDING".equals(a.getDecision()))
+                .map(this::view)
+                .filter(r -> "SYSTEM_AUTO".equals(r.approvalSource()))
+                .filter(r -> isAdmin
+                        || actor.equals(r.requesterId())
+                        || actor.equals(r.approverId())
+                        || (isManager && authClient.isSubordinate(actor, r.requesterId())))
+                .toList();
+    }
+
+    @Override
     public ApprovalResponse get(UUID id, String actor, boolean isAdmin, boolean isManager) {
         ApprovalEntity a = approvals.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Approval not found"));
         ServiceRequestEntity r = requests.findById(a.getRequestId()).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Request not found"));
@@ -286,7 +331,17 @@ class LocalApprovalServiceImpl implements LocalApprovalService {
     }
 
     private ApprovalResponse view(ApprovalEntity a, ServiceRequestEntity r) {
+        String source = isSystemAutoApproval(a, r) ? "SYSTEM_AUTO" : "MANUAL";
         return new ApprovalResponse(a.getId(), r.getId(), r.getRequestNumber(), r.getServiceName(), r.getRequesterId(),
-                a.getApproverId(), a.getDecision(), a.getComment(), a.getCreatedAt(), a.getDecidedAt());
+                a.getApproverId(), a.getDecision(), a.getComment(), a.getCreatedAt(), a.getDecidedAt(), source);
+    }
+
+    private static boolean isSystemAutoApproval(ApprovalEntity a, ServiceRequestEntity r) {
+        if (r != null && r.getFieldsJson() != null && r.getFieldsJson().contains("\"workflowAutoApproved\":\"true\"")) {
+            return true;
+        }
+        String c = a != null && a.getComment() != null ? a.getComment().toLowerCase() : "";
+        return c.contains("auto-approv") || c.contains("auto approv") || c.contains("pre-approved")
+                || c.contains("synchronized with servicenow workflow approval");
     }
 }

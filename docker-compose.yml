@@ -105,6 +105,8 @@ services:
       SERVICENOW_TOKEN_URI: ${SERVICENOW_TOKEN_URI:?Set SERVICENOW_TOKEN_URI in your local environment}
       SERVICENOW_USERNAME: ${SERVICENOW_USERNAME:?Set SERVICENOW_USERNAME in your local environment}
       SERVICENOW_PASSWORD: ${SERVICENOW_PASSWORD:?Set SERVICENOW_PASSWORD in your local environment}
+      SERVICENOW_ITSM_API_BASE_PATH: ${SERVICENOW_ITSM_API_BASE_PATH:-/api/2363127/northstar_itsm}
+      SERVICENOW_PROBLEM_API_BASE_PATH: ${SERVICENOW_PROBLEM_API_BASE_PATH:-/api/2363127/northstar_problem}
       JWT_SIGNING_SECRET: ${JWT_SIGNING_SECRET:-lrsOqxVRR53Tv6VUOZ4ZRW4G4mI5FlU0ODDQUvua6o-lcBbdH_2zuzTbzhg5mDik}
       JWT_ISSUER_URI: ${JWT_ISSUER_URI:-northstar-auth}
       JWT_AUDIENCE: ${JWT_AUDIENCE:-northstar-portal}
@@ -288,7 +290,7 @@ services:
       JWT_SIGNING_SECRET: lrsOqxVRR53Tv6VUOZ4ZRW4G4mI5FlU0ODDQUvua6o-lcBbdH_2zuzTbzhg5mDik
       AUTH_SERVICE_URL: http://auth-service:8088
       SERVICENOW_INTEGRATION_URL: http://servicenow-integration:8089/integration
-      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:5173,http://localhost:80,http://localhost,http://127.0.0.1:3000,http://127.0.0.1:3001,http://127.0.0.1:5173,http://127.0.0.1:80,http://127.0.0.1
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:5173,http://localhost:80,http://localhost,http://127.0.0.1:3000,http://127.0.0.1:3001,http://127.0.0.1:5173,http://127.0.0.1:80,http://127.0.0.1,https://white-plant-0c7179c10.5.azurestaticapps.net
     depends_on:
       mysql:
         condition: service_healthy
@@ -320,7 +322,7 @@ services:
       JWT_ISSUER_URI: northstar-auth
       JWT_AUDIENCE: northstar-portal
       AUTH_SERVICE_URL: http://auth-service:8088
-      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:5173,http://localhost:80,http://localhost,http://127.0.0.1:3000,http://127.0.0.1:3001,http://127.0.0.1:5173,http://127.0.0.1:80,http://127.0.0.1
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:3001,http://localhost:5173,http://localhost:80,http://localhost,http://127.0.0.1:3000,http://127.0.0.1:3001,http://127.0.0.1:5173,http://127.0.0.1:80,http://127.0.0.1,https://white-plant-0c7179c10.5.azurestaticapps.net
     depends_on:
       service-registry:
         condition: service_started

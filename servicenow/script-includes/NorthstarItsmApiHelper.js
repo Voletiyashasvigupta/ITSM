@@ -435,10 +435,23 @@ NorthstarItsmApiHelper.prototype = {
         return String(gr.getValue('caller_id')) === uid || String(gr.getValue('opened_by')) === uid;
     },
 
+    _canViewProblem: function(auth, gr) {
+        if (auth.isManagerOrSupport) return true;
+        return String(gr.getValue('opened_by')) === auth.user.sys_id;
+    },
+
+    _canViewChange: function(auth, gr) {
+        if (auth.isManagerOrSupport) return true;
+        var uid = auth.user.sys_id;
+        return String(gr.getValue('requested_by')) === uid || String(gr.getValue('opened_by')) === uid;
+    },
+
     /* ---------- Problems ---------- */
     listProblems: function(auth, request, response) {
-        if (!auth.isManagerOrSupport) return this.sendError(response, 403, 'Forbidden.');
         var gr = new GlideRecordSecure('problem');
+        if (!auth.isManagerOrSupport) {
+            gr.addQuery('opened_by', auth.user.sys_id);
+        }
         gr.orderByDesc('sys_created_on');
         gr.setLimit(this.getLimit(request, 50, 100));
         gr.query();
@@ -482,18 +495,18 @@ NorthstarItsmApiHelper.prototype = {
     },
 
     getProblem: function(auth, sysId, response) {
-        if (!auth.isManagerOrSupport) return this.sendError(response, 403, 'Forbidden.');
         if (!this.isValidSysId(sysId)) return this.sendError(response, 400, 'Invalid problem sys_id.');
         var gr = new GlideRecordSecure('problem');
         if (!gr.get(sysId)) return this.sendError(response, 404, 'Problem not found or not accessible.');
+        if (!this._canViewProblem(auth, gr)) return this.sendError(response, 403, 'Forbidden.');
         this.sendResult(response, this.toMap(gr, this.PRB_FIELDS, true));
     },
 
     getProblemLifecycle: function(auth, sysId, response) {
-        if (!auth.isManagerOrSupport) return this.sendError(response, 403, 'Forbidden.');
         if (!this.isValidSysId(sysId)) return this.sendError(response, 400, 'Invalid problem sys_id.');
         var gr = new GlideRecordSecure('problem');
         if (!gr.get(sysId)) return this.sendError(response, 404, 'Problem not found or not accessible.');
+        if (!this._canViewProblem(auth, gr)) return this.sendError(response, 403, 'Forbidden.');
 
         var linkedInc = [];
         var inc = new GlideRecordSecure('incident');
@@ -593,8 +606,11 @@ NorthstarItsmApiHelper.prototype = {
 
     /* ---------- Changes ---------- */
     listChanges: function(auth, request, response) {
-        if (!auth.isManagerOrSupport) return this.sendError(response, 403, 'Forbidden.');
         var gr = new GlideRecordSecure('change_request');
+        if (!auth.isManagerOrSupport) {
+            var qc = gr.addQuery('requested_by', auth.user.sys_id);
+            qc.addOrCondition('opened_by', auth.user.sys_id);
+        }
         gr.orderByDesc('sys_created_on');
         gr.setLimit(this.getLimit(request, 50, 100));
         gr.query();
@@ -643,18 +659,18 @@ NorthstarItsmApiHelper.prototype = {
     },
 
     getChange: function(auth, sysId, response) {
-        if (!auth.isManagerOrSupport) return this.sendError(response, 403, 'Forbidden.');
         if (!this.isValidSysId(sysId)) return this.sendError(response, 400, 'Invalid change sys_id.');
         var gr = new GlideRecordSecure('change_request');
         if (!gr.get(sysId)) return this.sendError(response, 404, 'Change request not found or not accessible.');
+        if (!this._canViewChange(auth, gr)) return this.sendError(response, 403, 'Forbidden.');
         this.sendResult(response, this.toMap(gr, this.CHG_FIELDS, true));
     },
 
     getChangeLifecycle: function(auth, sysId, response) {
-        if (!auth.isManagerOrSupport) return this.sendError(response, 403, 'Forbidden.');
         if (!this.isValidSysId(sysId)) return this.sendError(response, 400, 'Invalid change sys_id.');
         var gr = new GlideRecordSecure('change_request');
         if (!gr.get(sysId)) return this.sendError(response, 404, 'Change request not found or not accessible.');
+        if (!this._canViewChange(auth, gr)) return this.sendError(response, 403, 'Forbidden.');
 
         var approvals = [];
         var app = new GlideRecordSecure('sysapproval_approver');
@@ -1078,6 +1094,47 @@ NorthstarItsmApiHelper.prototype = {
         if (!gr.update()) return this.sendError(response, 400, 'Request update rejected.');
         gr.get(sysId);
         this.sendResult(response, this._buildRequestDetail(gr));
+    },
+
+    /* ---------- User-Scoped Approval Management (My Approvals, Approved/Rejected by Me, Auto-Approved) ---------- */
+    getMyApprovals: function(auth, request, response) {
+        var uid = auth.user.sys_id;
+        var limit = this.getLimit(request, 50, 100);
+        var pending = [];
+        var approvedByMe = [];
+        var rejectedByMe = [];
+        var autoApproved = [];
+
+        var app = new GlideRecordSecure('sysapproval_approver');
+        if (!auth.isAdmin) {
+            app.addQuery('approver', uid);
+        }
+        app.orderByDesc('sys_updated_on');
+        app.setLimit(limit * 2);
+        app.query();
+        while (app.next()) {
+            var state = String(app.getValue('state') || '').toLowerCase();
+            var comments = String(app.getValue('comments') || '');
+            var approverId = String(app.getValue('approver') || '');
+            var isSystemAuto = /auto[- ]?approv|pre[- ]?approved|system[- ]?generated/i.test(comments);
+            var item = this.toMap(app, ['sysapproval','document_id','source_table','approver','state','comments','sys_created_on','sys_updated_on'], true);
+            item.approval_source = isSystemAuto ? 'SYSTEM_AUTO' : 'MANUAL';
+            if (isSystemAuto && state === 'approved') {
+                if (autoApproved.length < limit) autoApproved.push(item);
+            } else if (state === 'requested' && (approverId === uid || auth.isAdmin)) {
+                if (pending.length < limit) pending.push(item);
+            } else if (state === 'approved' && approverId === uid) {
+                if (approvedByMe.length < limit) approvedByMe.push(item);
+            } else if (state === 'rejected' && approverId === uid) {
+                if (rejectedByMe.length < limit) rejectedByMe.push(item);
+            }
+        }
+        this.sendResult(response, {
+            pending: pending,
+            approvedByMe: approvedByMe,
+            rejectedByMe: rejectedByMe,
+            autoApproved: autoApproved
+        });
     },
 
     type: 'NorthstarItsmApiHelper'

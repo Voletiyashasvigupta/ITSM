@@ -191,9 +191,14 @@ public class IncidentProxyController {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Resolution notes are required when resolving an incident");
             }
             if (!closeCode.isBlank()) {
-                patch.put("close_code", closeCode);
+                if ("solution provided".equalsIgnoreCase(closeCode.trim())
+                        || "solved (permanently)".equalsIgnoreCase(closeCode.trim())) {
+                    patch.put("close_code", "Resolved \u2013 Permanent Fix Applied");
+                } else {
+                    patch.put("close_code", closeCode);
+                }
             } else if ("6".equals(stateCode)) {
-                patch.put("close_code", "Solution provided");
+                patch.put("close_code", "Resolved \u2013 Permanent Fix Applied");
             }
             if (!closeNotes.isBlank()) {
                 patch.put("close_notes", closeNotes);

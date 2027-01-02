@@ -128,16 +128,17 @@ const snDisp = (field: unknown): string => {
 }
 
 const SN_CLOSE_CODES = [
-  'Solution provided',
+  'Resolved \u2013 Permanent Fix Applied',
   'Workaround provided',
   'Resolved by caller',
-  'Resolved by change',
   'Resolved by problem',
-  'Resolved by request',
+  'Resolved \u2013 Fixed by Vendor',
+  'Resolved \u2013 Fixed Without Action',
+  'Resolved - No response from caller',
   'Known error',
   'Duplicate',
-  'No resolution provided',
-  'User error',
+  'Not Resolved \u2013 Not Reproducible',
+  'Not Resolved \u2013 Problem Raised',
 ] as const
 
 const SN_STATE_LABELS: Record<string, string> = {
@@ -399,7 +400,7 @@ export default function App() {
   const [changesList, setChangesList] = useState<any[]>([])
   const [changesCount, setChangesCount] = useState<number>(0)
   const [incidentComment, setIncidentComment] = useState('')
-  const [incidentCloseCode, setIncidentCloseCode] = useState('Solution provided')
+  const [incidentCloseCode, setIncidentCloseCode] = useState('Resolved \u2013 Permanent Fix Applied')
   const [incidentCloseNotes, setIncidentCloseNotes] = useState('')
   const [incidentActionBusy, setIncidentActionBusy] = useState(false)
   const [incidentFormOpen, setIncidentFormOpen] = useState(false)
@@ -723,7 +724,7 @@ export default function App() {
     setWorkspaceLoading(true); setWorkspaceError('')
     try {
       // 1. Live ServiceNow Integration fetches & Northstar request service fetches
-      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes, localRequestsRes, approvalResponse, approvalHistoryResponse] = await Promise.all([
+      const [snIncidentsRes, snRequestsRes, snChangesRes, snProblemsRes, snStatsRes, localRequestsRes, approvalResponse, approvalHistoryResponse, approvalAutoResponse] = await Promise.all([
         apiFetch('/api/integration/incidents?limit=50').catch(() => null),
         apiFetch('/api/integration/requests?limit=50').catch(() => null),
         apiFetch('/api/integration/changes?limit=50').catch(() => null),
@@ -732,6 +733,7 @@ export default function App() {
         apiFetch('/api/requests?page=0&size=50').catch(() => null),
         apiFetch('/api/approvals/pending').catch(() => null),
         apiFetch('/api/approvals/history').catch(() => null),
+        apiFetch('/api/approvals/auto').catch(() => null),
       ])
 
       let loadedIncidents = false
@@ -955,6 +957,10 @@ export default function App() {
               initials: (a.requesterId || 'NA').slice(0, 2).toUpperCase(),
               requested: new Date(a.createdAt).toLocaleDateString(),
               decision: a.decision || 'PENDING',
+              approverId: a.approverId,
+              comment: a.comment,
+              decidedAt: a.decidedAt,
+              approvalSource: a.approvalSource || 'MANUAL',
             })
           }
         }
@@ -966,6 +972,10 @@ export default function App() {
       if (approvalHistoryResponse && approvalHistoryResponse.ok) {
         const historyData = await approvalHistoryResponse.json() as any[]
         if (Array.isArray(historyData)) ingestApprovals(historyData)
+      }
+      if (approvalAutoResponse && approvalAutoResponse.ok) {
+        const autoData = await approvalAutoResponse.json() as any[]
+        if (Array.isArray(autoData)) ingestApprovals(autoData)
       }
       if (approvalRowsById.size > 0 || (approvalResponse && approvalResponse.ok)) {
         setApprovals(Array.from(approvalRowsById.values()))
@@ -1936,7 +1946,7 @@ export default function App() {
       return
     }
 
-    const codeToUse = (overrideCloseCode ?? incidentCloseCode) || 'Solution provided'
+    const codeToUse = (overrideCloseCode ?? incidentCloseCode) || 'Resolved \u2013 Permanent Fix Applied'
     const notesToUse = (overrideCloseNotes ?? incidentCloseNotes).trim()
     if ((status === 'Resolved' || status === '6') && !notesToUse) {
       setToast('Please enter Resolution Notes below and click Resolve Incident to trigger Auto-Close.')

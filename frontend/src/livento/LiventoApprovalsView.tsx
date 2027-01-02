@@ -20,10 +20,15 @@ export interface ApprovalItem {
   decision?: string
   department?: string
   amount?: string
+  approvalSource?: 'SYSTEM_AUTO' | 'MANUAL' | string
+  approverId?: string
+  comment?: string
+  decidedAt?: string
 }
 
 export interface LiventoApprovalsViewProps {
   approvals: ApprovalItem[]
+  currentUserId?: string
   onApprove: (id: string) => Promise<void> | void
   onReject: (id: string) => Promise<void> | void
   onRefresh?: () => void
@@ -31,64 +36,72 @@ export interface LiventoApprovalsViewProps {
 
 export const LiventoApprovalsView: React.FC<LiventoApprovalsViewProps> = ({
   approvals,
+  currentUserId,
   onApprove,
   onReject,
-  onRefresh,
 }) => {
-  const [filter, setFilter] = useState<'All' | 'Pending' | 'Approved' | 'Rejected'>('Pending')
+  const [filter, setFilter] = useState<'My Approvals' | 'Approved by Me' | 'Rejected by Me' | 'Auto-Approved' | 'All'>('My Approvals')
   const [search, setSearch] = useState('')
   const [actingId, setActingId] = useState<string | null>(null)
 
-  const pendingList = approvals.filter((a) => !a.decision || a.decision === 'PENDING')
-  const approvedList = approvals.filter((a) => a.decision === 'APPROVED')
+  const isAuto = (a: ApprovalItem) =>
+    a.approvalSource === 'SYSTEM_AUTO' || /auto[- ]?approv|pre[- ]?approved|system[- ]?generated/i.test(a.comment || '')
+  const isMine = (a: ApprovalItem) =>
+    !currentUserId || !a.approverId || a.approverId === currentUserId
+
+  const pendingList = approvals.filter((a) => (!a.decision || a.decision === 'PENDING') && isMine(a))
+  const approvedByMeList = approvals.filter((a) => a.decision === 'APPROVED' && !isAuto(a) && isMine(a))
+  const rejectedByMeList = approvals.filter((a) => a.decision === 'REJECTED' && isMine(a))
+  const autoApprovedList = approvals.filter((a) => a.decision === 'APPROVED' && isAuto(a))
 
   const kpis: LiventoKpiItem[] = [
     {
       icon: <HourglassEmptyRounded sx={{ fontSize: 18 }} />,
       iconColor: 'amber',
-      label: 'Pending Approvals',
-      value: pendingList.length > 0 ? pendingList.length : '0',
+      label: 'My Pending Approvals',
+      value: pendingList.length,
       trend: pendingList.length > 0 ? 'Requires Decision' : 'All Clear ✓',
       trendDirection: pendingList.length > 0 ? 'neutral' : 'up',
-      onClick: () => setFilter('Pending'),
+      onClick: () => setFilter('My Approvals'),
     },
     {
       icon: <CheckCircleRounded sx={{ fontSize: 18 }} />,
       iconColor: 'emerald',
-      label: 'Approved This Week',
-      value: approvedList.length > 0 ? approvedList.length + 14 : '14',
-      trend: '+18% ↗',
+      label: 'Approved by Me',
+      value: approvedByMeList.length,
+      trend: 'Manual decisions',
       trendDirection: 'up',
-      onClick: () => setFilter('Approved'),
+      onClick: () => setFilter('Approved by Me'),
     },
     {
-      icon: <TaskAltRounded sx={{ fontSize: 18 }} />,
+      icon: <CancelRounded sx={{ fontSize: 18 }} />,
       iconColor: 'blue',
-      label: 'Avg Decision Time',
-      value: '1.4h',
-      trend: '-28% Faster ↘',
-      trendDirection: 'down',
-      onClick: () => onRefresh?.(),
+      label: 'Rejected by Me',
+      value: rejectedByMeList.length,
+      trend: 'Manual decisions',
+      trendDirection: 'neutral',
+      onClick: () => setFilter('Rejected by Me'),
     },
     {
       icon: <TaskAltRounded sx={{ fontSize: 18 }} />,
       iconColor: 'purple',
-      label: 'Hierarchy SLA',
-      value: '99.8%',
-      trend: 'Zero Escalations',
+      label: 'Auto-Approved',
+      value: autoApprovedList.length,
+      trend: 'System-generated',
       trendDirection: 'up',
-      onClick: () => setFilter('All'),
+      onClick: () => setFilter('Auto-Approved'),
     },
   ]
 
   const filteredApprovals = approvals.filter((app) => {
-    const text = `${app.requestNumber} ${app.title} ${app.employee} ${app.department || ''}`.toLowerCase()
+    const text = `${app.requestNumber} ${app.title} ${app.employee} ${app.department || ''} ${app.comment || ''}`.toLowerCase()
     if (search && !text.includes(search.toLowerCase())) return false
 
     const isPending = !app.decision || app.decision === 'PENDING'
-    if (filter === 'Pending') return isPending
-    if (filter === 'Approved') return app.decision === 'APPROVED'
-    if (filter === 'Rejected') return app.decision === 'REJECTED'
+    if (filter === 'My Approvals') return isPending && isMine(app)
+    if (filter === 'Approved by Me') return app.decision === 'APPROVED' && !isAuto(app) && isMine(app)
+    if (filter === 'Rejected by Me') return app.decision === 'REJECTED' && isMine(app)
+    if (filter === 'Auto-Approved') return app.decision === 'APPROVED' && isAuto(app)
     return true
   })
 
@@ -176,8 +189,8 @@ export const LiventoApprovalsView: React.FC<LiventoApprovalsViewProps> = ({
             </div>
 
             {/* Filter Pills */}
-            <div style={{ display: 'flex', gap: 4, background: '#f1f5f9', padding: 3, borderRadius: 9999 }}>
-              {(['Pending', 'Approved', 'Rejected', 'All'] as const).map((pill) => (
+            <div style={{ display: 'flex', gap: 4, background: '#f1f5f9', padding: 3, borderRadius: 9999, flexWrap: 'wrap' }}>
+              {(['My Approvals', 'Approved by Me', 'Rejected by Me', 'Auto-Approved', 'All'] as const).map((pill) => (
                 <button
                   key={pill}
                   type="button"
@@ -194,7 +207,16 @@ export const LiventoApprovalsView: React.FC<LiventoApprovalsViewProps> = ({
                     transition: 'all 0.15s ease',
                   }}
                 >
-                  {pill} {pill === 'Pending' ? `(${pendingList.length})` : ''}
+                  {pill}{' '}
+                  {pill === 'My Approvals'
+                    ? `(${pendingList.length})`
+                    : pill === 'Approved by Me'
+                      ? `(${approvedByMeList.length})`
+                      : pill === 'Rejected by Me'
+                        ? `(${rejectedByMeList.length})`
+                        : pill === 'Auto-Approved'
+                          ? `(${autoApprovedList.length})`
+                          : ''}
                 </button>
               ))}
             </div>
@@ -283,8 +305,8 @@ export const LiventoApprovalsView: React.FC<LiventoApprovalsViewProps> = ({
                       <td>
                         <span
                           style={{
-                            background: '#f1f5f9',
-                            color: '#475569',
+                            background: isAuto(app) ? '#f3e8ff' : '#e0f2fe',
+                            color: isAuto(app) ? '#7e22ce' : '#0369a1',
                             fontSize: 10,
                             fontWeight: 700,
                             padding: '3px 8px',
@@ -293,7 +315,7 @@ export const LiventoApprovalsView: React.FC<LiventoApprovalsViewProps> = ({
                             letterSpacing: 0.4,
                           }}
                         >
-                          Hierarchy Review
+                          {isAuto(app) ? 'System Auto' : 'Manual'}
                         </span>
                       </td>
 

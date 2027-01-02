@@ -35,6 +35,7 @@ export type LiventoTab =
   | 'Incidents'
   | 'Service Catalog'
   | 'Requests'
+  | 'My Records'
   | 'Approvals'
   | 'Changes'
   | 'Problems'
@@ -104,6 +105,7 @@ export const LiventoNavbar: React.FC<LiventoNavbarProps> = ({
     { key: 'Incidents', label: 'Incidents' },
     { key: 'Service Catalog', label: 'Service Catalog' },
     { key: 'Requests', label: 'Requests' },
+    { key: 'My Records', label: 'My Records' },
     { key: 'Approvals', label: 'Approvals' },
     { key: 'Changes', label: 'Changes' },
     { key: 'Problems', label: 'Problems' },
